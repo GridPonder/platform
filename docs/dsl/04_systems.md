@@ -2326,6 +2326,22 @@ the pack names its own ground, water, gate and marker kinds.
 | Routed Motion | `routed_motion` | `npc_resolution` | (automatic once per accepted turn) |
 | Turn Cycle | `turn_cycle` | `action_resolution` + `npc_resolution` | configured accepted actions |
 | Fill Spill | `fill_spill` | `action_resolution` (gates) + `npc_resolution` (settle) | `move` into a gate or running siphon; water settles every turn and at load |
+| Rigid Pivot | `rigid_pivot` | `action_resolution` | `pivot_cw`, `pivot_ccw`, `swap_ends`, `toggle_length` |
+
+Optional `rigid_pivot.keyGateLinks` is a list of `{socket: [x,y], cells: [[x,y], ...]}`
+bindings. A configured `coreKind` entity resting on the socket opens every linked
+cell; taking it closes them. `keyGateClosedKind` and `keyGateOpenKind` name the
+solid and passable entity variants. Linked cells must contain one of these kinds.
+Their other instance parameters are preserved. Gate state settles at load and
+after carry/drop. A pickup that would close a gate onto either endpoint or the
+current arm segment is rejected transactionally, spending no move. Pushes cannot
+overwrite an open gate frame. Empty links preserve ordinary pivot behavior.
+
+Optional `rigid_pivot.hazardTags` and `hazardVariable` derive the number of arm
+endpoints resting on ground with any configured tag. Both ordinary and loaded
+tips count. Pair the variable with a `variable_threshold` lose condition to
+make contact terminal. Only settled endpoints count; spanning or sweeping over
+tagged ground does not. Omitting either field preserves existing behavior.
 
 **Demoted to rule recipes** (see [05_rules.md §9](05_rules.md)): single-slot inventory, consumable interactions, liquid transitions. These use the standard event–condition–effect primitives and no longer require dedicated engine systems.
 
@@ -2460,3 +2476,4 @@ must receive only observations/actions, without source, solutions or state dumps
 Validate a single observation-dependent strategy across all permitted models;
 separate full-state solutions do not prove player solvability. Include the model
 identity in verifier memoization even when current node values coincide.
+

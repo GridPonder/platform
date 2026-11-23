@@ -2455,7 +2455,17 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   /// Action IDs whose colour is currently adjacent to the flood region.
   /// Only computed when the game has colour-pick actions (declared via the
   /// `color` field on an ActionDef).
-  Set<String>? _availableFloodActions(LevelState state) {
+  Set<String>? _availableActions(LevelState state) {
+    if (widget.packService.game.systems.any(
+      (system) => system.enabled && system.type == 'rigid_pivot',
+    )) {
+      return {
+        for (final action in widget.packService.game.actions)
+          if (action.params.isEmpty &&
+              _engine.previewTurn(GameAction(action.id)).accepted)
+            action.id,
+      };
+    }
     final hasFloodActions = widget.packService.game.actions.any(
       (a) => a.color != null,
     );
@@ -3876,7 +3886,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                           !_lessonActive,
                       showRestart: !widget.packService.game.ui.undoAllowed,
                       hintStatuses: hintStatuses,
-                      availableActionIds: _availableFloodActions(state),
+                      availableActionIds: _availableActions(state),
                       presentEntityKinds: _presentEntityKinds(state),
                       hiddenActionIds: _hiddenActionIds(state),
                       actionSprites: _actionSprites(),

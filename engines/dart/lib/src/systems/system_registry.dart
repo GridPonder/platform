@@ -21,6 +21,7 @@ import 'portals_system.dart';
 import 'push_objects_system.dart';
 import 'queued_emitters_system.dart';
 import 'region_transform_system.dart';
+import 'rigid_pivot_system.dart';
 import 'routed_motion_system.dart';
 import 'sided_box_system.dart';
 import 'sliding_blocks_system.dart';
@@ -58,6 +59,7 @@ class SystemRegistry {
     'overlay_cursor': (id, _) => OverlayCursorSystem(id: id),
     'region_transform': (id, _) => RegionTransformSystem(id: id),
     'routed_motion': (id, _) => RoutedMotionSystem(id: id),
+    'rigid_pivot': (id, _) => RigidPivotSystem(id: id),
     'sided_box': (id, _) => SidedBoxSystem(id: id),
     'sliding_blocks': (id, config) =>
         SlidingBlocksSystem(id: id, config: config),

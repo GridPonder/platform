@@ -969,6 +969,14 @@ class BoardRenderer extends StatelessWidget {
                   ),
                 ),
               ),
+              if (game.systems.any((s) => s.enabled && s.type == 'rigid_pivot'))
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _RigidPivotPainter(state, game, cellSize),
+                    ),
+                  ),
+                ),
               if (movingMultiCellObjects case final objects?)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -2933,6 +2941,238 @@ class _EmitterArmPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _EmitterArmPainter oldDelegate) =>
       oldDelegate.color != color || !listEquals(oldDelegate.vectors, vectors);
+}
+
+class _RigidPivotPainter extends CustomPainter {
+  final LevelState state;
+  final GameDefinition game;
+  final double cellSize;
+
+  const _RigidPivotPainter(this.state, this.game, this.cellSize);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final sys in game.systems) {
+      if (!sys.enabled || sys.type != 'rigid_pivot') continue;
+      final actorLayerId = sys.config['actorLayer'] is String
+          ? sys.config['actorLayer'] as String
+          : 'actors';
+      final anchorKind = sys.config['anchorKind'] is String
+          ? sys.config['anchorKind'] as String
+          : 'anchor';
+      final tipKind =
+          sys.config['tipKind'] is String ? sys.config['tipKind'] as String : 'tip';
+      final loadedTipKind = sys.config['loadedTipKind'] is String
+          ? sys.config['loadedTipKind'] as String
+          : 'tip_loaded';
+      final layer = state.board.layers[actorLayerId];
+      if (layer != null) {
+        Position? anchorPos;
+        Position? tipPos;
+        for (final entry in layer.entries()) {
+          if (entry.value.kind == anchorKind && anchorPos == null) {
+            anchorPos = entry.key;
+          } else if ((entry.value.kind == tipKind ||
+                  entry.value.kind == loadedTipKind) &&
+              tipPos == null) {
+            tipPos = entry.key;
+          }
+        }
+        if (anchorPos != null && tipPos != null) {
+          final pA = Offset((anchorPos.x + 0.5) * cellSize, (anchorPos.y + 0.5) * cellSize);
+          final pF = Offset((tipPos.x + 0.5) * cellSize, (tipPos.y + 0.5) * cellSize);
+          final vec = pF - pA;
+          final dist = vec.distance;
+          if (dist >= cellSize * 0.4) {
+            final dir = vec / dist;
+            final perp = Offset(-dir.dy, dir.dx);
+            final start = pA + dir * (cellSize * 0.24);
+            final end = pF - dir * (cellSize * 0.20);
+            if ((end - start).distance > 0) {
+              final halfW = max(3.5, cellSize * 0.085);
+              final barPath = Path()
+                ..moveTo(start.dx + perp.dx * halfW, start.dy + perp.dy * halfW)
+                ..lineTo(end.dx + perp.dx * halfW, end.dy + perp.dy * halfW)
+                ..lineTo(end.dx - perp.dx * halfW, end.dy - perp.dy * halfW)
+                ..lineTo(start.dx - perp.dx * halfW, start.dy - perp.dy * halfW)
+                ..close();
+              canvas.drawPath(
+                barPath.shift(Offset(0, max(1.5, cellSize * 0.03))),
+                Paint()..color = const Color(0xFF000000).withValues(alpha: 0.45),
+              );
+              final gradPaint = Paint()
+                ..shader = LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: const [
+                    Color(0xFFFEF3C7),
+                    Color(0xFFD97706),
+                    Color(0xFF78350F),
+                  ],
+                ).createShader(Rect.fromPoints(start + perp * halfW, end - perp * halfW));
+              canvas.drawPath(barPath, gradPaint);
+              canvas.drawPath(
+                barPath,
+                Paint()
+                  ..color = const Color(0xFF1E293B)
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = max(1.2, cellSize * 0.025),
+              );
+            }
+          }
+        }
+      }
+
+      // Draw connecting iron bars for any synced rotating gate arms
+      final obsLayerId = sys.config['obstacleLayer'] is String
+          ? sys.config['obstacleLayer'] as String
+          : 'objects';
+      final syncPostKind = sys.config['syncPostKind'] is String
+          ? sys.config['syncPostKind'] as String
+          : 'sync_post';
+      final syncArmKind = sys.config['syncArmKind'] is String
+          ? sys.config['syncArmKind'] as String
+          : 'sync_arm';
+      final revPostKind = sys.config['reversePostKind'] is String
+          ? sys.config['reversePostKind'] as String
+          : 'rev_post';
+      final revArmKind = sys.config['reverseArmKind'] is String
+          ? sys.config['reverseArmKind'] as String
+          : 'rev_arm';
+      final obsLayer = state.board.layers[obsLayerId];
+      final closedKind = sys.config['keyGateClosedKind'] as String? ?? 'gate_closed';
+      final openKind = sys.config['keyGateOpenKind'] as String? ?? 'gate_open';
+      final socketKind = sys.config['keySocketKind'] as String? ?? 'key_socket';
+      for (final boardLayer in state.board.layers.values) {
+        for (final entry in boardLayer.entries()) {
+          final entity = entry.value;
+          if (entity.kind != closedKind && entity.kind != openKind && entity.kind != socketKind) continue;
+          final center = Offset((entry.key.x + .5) * cellSize, (entry.key.y + .5) * cellSize);
+          final active = entity.kind == openKind || (entity.kind == socketKind &&
+              obsLayer?.getAt(entry.key)?.kind == (sys.config['coreKind'] ?? 'core'));
+          if (entity.kind == socketKind) {
+            for (final dx in [-.27, .27]) {
+              for (final dy in [-.27, .27]) {
+                final indicator = center + Offset(dx * cellSize, dy * cellSize);
+                if (active) {
+                  canvas.drawCircle(indicator, cellSize * .058,
+                    Paint()..color = const Color(0xFF5EEAD4).withValues(alpha: .22));
+                }
+                canvas.drawCircle(indicator, cellSize * .031,
+                  Paint()..color = active ? const Color(0xFF5EEAD4) : const Color(0xFF27272A));
+                canvas.drawCircle(indicator - Offset(cellSize * .006, cellSize * .008), cellSize * .010,
+                  Paint()..color = active ? const Color(0xFFCCFBF1) : const Color(0xFF78716C));
+              }
+            }
+          }
+          final id = entity.params['label']?.toString() ?? '';
+          if (id.isEmpty) continue;
+          bool sameGateAt(Position pos) {
+            final neighbor = obsLayer?.getAt(pos);
+            return neighbor != null && (neighbor.kind == closedKind || neighbor.kind == openKind) &&
+                neighbor.params['label']?.toString() == id;
+          }
+          if (entity.kind != socketKind &&
+              (sameGateAt(Position(entry.key.x, entry.key.y - 1)) ||
+               sameGateAt(Position(entry.key.x - 1, entry.key.y)))) {
+            continue;
+          }
+          final badge = center + Offset(cellSize * .29, -cellSize * .29);
+          final plaque = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: badge, width: cellSize * .28, height: cellSize * .27),
+            Radius.circular(cellSize * .035));
+          canvas.drawRRect(plaque.shift(Offset(0, cellSize * .025)),
+            Paint()..color = const Color(0xFF000000).withValues(alpha: .45));
+          canvas.drawRRect(plaque, Paint()..shader = const LinearGradient(
+            begin: Alignment.topLeft, end: Alignment.bottomRight,
+            colors: [Color(0xFFE7D8BD), Color(0xFFAB9270), Color(0xFF75634D)],
+          ).createShader(plaque.outerRect));
+          canvas.drawRRect(plaque, Paint()
+            ..color = active ? const Color(0xFF5EEAD4) : const Color(0xFF4A4035)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = max(1.0, cellSize * .018));
+          final label = TextPainter(
+            text: TextSpan(text: id,
+              style: TextStyle(color: const Color(0xFF29241F), fontSize: cellSize * .185,
+                fontWeight: FontWeight.w800, shadows: [
+                  Shadow(color: const Color(0xFFF5EBDD), offset: Offset(0, cellSize * .008)),
+                ])), textDirection: TextDirection.ltr)..layout();
+          label.paint(canvas, badge - Offset(label.width / 2, label.height / 2));
+        }
+      }
+      if (obsLayer != null) {
+        void drawBars(String pKind, String aKind, List<Color> colors) {
+          final posts = <Position>[];
+          final arms = <Position>[];
+          for (final e in obsLayer.entries()) {
+            if (e.value.kind == pKind) posts.add(e.key);
+            if (e.value.kind == aKind) arms.add(e.key);
+          }
+          for (final ap in arms) {
+            for (final pp in posts) {
+              if ((ap.x - pp.x).abs() + (ap.y - pp.y).abs() == 1) {
+                final sA = Offset((pp.x + 0.5) * cellSize, (pp.y + 0.5) * cellSize);
+                final sB = Offset((ap.x + 0.5) * cellSize, (ap.y + 0.5) * cellSize);
+                final sv = sB - sA;
+                final sd = sv / sv.distance;
+                final sperp = Offset(-sd.dy, sd.dx);
+                final st = sA + sd * (cellSize * 0.22);
+                final en = sB - sd * (cellSize * 0.20);
+                final hw = max(3.0, cellSize * 0.075);
+                final sp = Path()
+                  ..moveTo(st.dx + sperp.dx * hw, st.dy + sperp.dy * hw)
+                  ..lineTo(en.dx + sperp.dx * hw, en.dy + sperp.dy * hw)
+                  ..lineTo(en.dx - sperp.dx * hw, en.dy - sperp.dy * hw)
+                  ..lineTo(st.dx - sperp.dx * hw, st.dy - sperp.dy * hw)
+                  ..close();
+                canvas.drawPath(
+                  sp.shift(Offset(0, max(1.5, cellSize * 0.03))),
+                  Paint()..color = const Color(0xFF000000).withValues(alpha: 0.4),
+                );
+                canvas.drawPath(
+                  sp,
+                  Paint()
+                    ..shader = LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: colors,
+                    ).createShader(Rect.fromPoints(st + sperp * hw, en - sperp * hw)),
+                );
+                canvas.drawPath(
+                  sp,
+                  Paint()
+                    ..color = const Color(0xFF0F172A)
+                    ..style = PaintingStyle.stroke
+                    ..strokeWidth = max(1.0, cellSize * 0.022),
+                );
+                break;
+              }
+            }
+          }
+          for (final pp in posts) {
+            final badge = Offset((pp.x + 0.80) * cellSize, (pp.y + 0.20) * cellSize);
+            canvas.drawCircle(badge, cellSize * 0.14,
+                Paint()..color = const Color(0xFF1E293B));
+            final label = TextPainter(
+              text: TextSpan(
+                text: pKind == revPostKind ? '↺' : '↻',
+                style: TextStyle(color: const Color(0xFFFEF3C7),
+                    fontSize: cellSize * 0.23, fontWeight: FontWeight.bold),
+              ),
+              textDirection: TextDirection.ltr,
+            )..layout();
+            label.paint(canvas, badge - Offset(label.width / 2, label.height / 2));
+          }
+        }
+        drawBars(syncPostKind, syncArmKind, const [Color(0xFFCBD5E1), Color(0xFF64748B), Color(0xFF334155)]);
+        drawBars(revPostKind, revArmKind, const [Color(0xFFCBD5E1), Color(0xFF64748B), Color(0xFF334155)]);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RigidPivotPainter oldDelegate) =>
+      oldDelegate.state != state || oldDelegate.cellSize != cellSize;
 }
 
 class _DisplayLinkPainter extends CustomPainter {
