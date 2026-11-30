@@ -302,7 +302,9 @@ def _load_connector(name: str):
 
 def _strip_noise(text: str) -> str:
     """Remove <think> blocks and markdown code fences, then strip whitespace."""
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    # Some servers omit the opening tag. Never treat examples inside a
+    # completed or token-truncated reasoning block as a submitted move.
+    text = text.rsplit("</think>", 1)[-1].split("<think>", 1)[0]
     text = re.sub(r"```[a-z]*\n?", "", text, flags=re.IGNORECASE)
     return text.strip()
 
@@ -317,30 +319,28 @@ def extract_action(text: str) -> dict[str, Any] | None:
 
     Strips <think>...</think> blocks and markdown code fences first.
     """
-    stripped = _strip_noise(text)
-    for candidate in [stripped or text, text]:
-        found: list[tuple[dict[str, Any], int]] = []
-        for match in re.finditer(r"\{[^}]+\}", candidate):
-            try:
-                obj = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and "action" in obj:
-                found.append((obj, match.end()))
-        if not found:
+    candidate = _strip_noise(text)
+    found: list[tuple[dict[str, Any], int]] = []
+    for match in re.finditer(r"\{[^}]+\}", candidate):
+        try:
+            obj = json.loads(match.group(0))
+        except json.JSONDecodeError:
             continue
-        # An action object that ends the reply is the answer.
-        for obj, end in reversed(found):
-            if not candidate[end:].strip(" \t\r\n`."):
-                return obj
-        # Otherwise the first one, if only a little junk follows (e.g. "</br>").
-        # A move followed by long prose was only quoted mid-reasoning, typically
-        # in a reply cut off by max_tokens; playing it would apply a move the
-        # model never chose (seen in Qwen runs), so the reply is unparseable.
-        obj, end = found[0]
-        if len(re.sub(r"<[^>]*>", "", candidate[end:]).strip(" \t\r\n`.")) <= _MAX_TRAILING_CHARS:
-            return obj
+        if isinstance(obj, dict) and "action" in obj:
+            found.append((obj, match.end()))
+    if not found:
         return None
+    # An action object that ends the reply is the answer.
+    for obj, end in reversed(found):
+        if not candidate[end:].strip(" \t\r\n`."):
+            return obj
+    # Otherwise the first one, if only a little junk follows (e.g. "</br>").
+    # A move followed by long prose was only quoted mid-reasoning, typically
+    # in a reply cut off by max_tokens; playing it would apply a move the
+    # model never chose (seen in Qwen runs), so the reply is unparseable.
+    obj, end = found[0]
+    if len(re.sub(r"<[^>]*>", "", candidate[end:]).strip(" \t\r\n`.")) <= _MAX_TRAILING_CHARS:
+        return obj
     return None
 
 
@@ -357,8 +357,7 @@ def extract_action_lenient(text: str) -> dict[str, Any] | None:
     Falls back to extract_action's behaviour first so clean replies parse
     identically.
     """
-    body = text.rsplit("</think>", 1)[-1] if "</think>" in text else text
-    body = (_strip_noise(body) or body).rstrip()
+    body = _strip_noise(text)
     decoder = json.JSONDecoder()
     # Only an object that ENDS the reply counts as the answer. A move quoted
     # mid-prose ("if I choose {"action": "move", ...} it is refused") in a
@@ -404,7 +403,7 @@ def extract_actions_list(
     Strips <think>...</think> blocks and markdown code fences before parsing.
     Caps list length at max_n if provided.
     """
-    source = _strip_noise(text) or text
+    source = _strip_noise(text)
 
     def _cap(lst: list) -> list:
         return lst[:max_n] if max_n is not None else lst
@@ -422,6 +421,8 @@ def extract_actions_list(
         # Format 1: {"actions": [...], "memory": "..."}
         if isinstance(parsed, dict) and "actions" in parsed:
             raw_actions = parsed.get("actions", [])
+            if not isinstance(raw_actions, list):
+                continue
             memory = parsed.get("memory")
             actions = [
                 {k: v for k, v in a.items() if k != "memory"}

@@ -105,3 +105,16 @@ def test_run_queue_records_the_batch_settings_it_resumes_on(tmp_path):
     assert filter_completed([item], scan_dir=tmp_path) == []
     item5 = SimpleNamespace(**{**vars(item), "max_n": 5})
     assert filter_completed([item5], scan_dir=tmp_path) == [item5]
+
+
+def test_historical_and_current_anonymous_protocols_are_distinct():
+    historical = {"anon": True}
+    stable = {"anon": True, "anon_labels": "stable"}
+    schema = {"anon": True, "anon_labels": "schema"}
+    assert {run_condition(meta)["anon_labels"] for meta in (historical, stable, schema)} == {
+        "per_turn", "stable", "schema",
+    }
+
+    assert run_condition({**historical, "anon_stable_labels": True})["anon_labels"] == "opening_catalog"
+    assert run_protocol({"board_legend": "shown"}) != run_protocol(
+        {"board_legend": "shown", "readout_labels": "named"})

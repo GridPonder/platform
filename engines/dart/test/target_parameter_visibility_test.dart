@@ -1,5 +1,6 @@
 import 'package:gridponder_engine/engine.dart';
 import 'package:test/test.dart';
+import 'package:gridponder_engine/src/agent/anonymous_fields.dart';
 
 String targetText(Object? rank,
     {bool symbolParam = false,
@@ -63,20 +64,22 @@ String targetText(Object? rank,
 void main() {
   test('non-symbol parameters distinguish targets', () {
     for (final anon in [false, true]) {
+      final key = anon ? fieldAlias('rank') : 'rank';
       final a = targetText(2, anon: anon), b = targetText(9, anon: anon);
       expect(a, isNot(b));
-      expect(a, contains('"rank": 2'));
-      expect(b, contains('"rank": 9'));
+      expect(a, contains('"$key": 2'));
+      expect(b, contains('"$key": 9'));
     }
   });
 
   test('multi-character values do not collapse to N', () {
     for (final anon in [false, true]) {
+      final key = anon ? fieldAlias('rank') : 'rank';
       final a = targetText(12, symbolParam: true, anon: anon);
       final b = targetText(19, symbolParam: true, anon: anon);
       expect(a, isNot(b));
-      expect(a, contains('"rank": 12'));
-      expect(b, contains('"rank": 19'));
+      expect(a, contains('"$key": 12'));
+      expect(b, contains('"$key": 19'));
     }
   });
 
@@ -102,17 +105,20 @@ void main() {
 
   test('single Unicode code point remains a target symbol', () {
     for (final anon in [false, true]) {
+      final key = anon ? fieldAlias('rank') : 'rank';
       final text = targetText('🔷', symbolParam: true, anon: anon);
       expect(text.split('\n'), contains('🔷'));
-      expect(text, contains(r'"rank": "\ud83d\udd37"'));
+      final value = anon ? anonymousValue('🔷') : r'\ud83d\udd37';
+      expect(text, contains('"$key": "$value"'));
     }
   });
 
   test('every layer at a coordinate has its own values', () {
     for (final anon in [false, true]) {
+      final key = anon ? fieldAlias('rank') : 'rank';
       final text = targetText(2, lower: {'rank': 9}, anon: anon);
-      expect(text, contains('"rank": 2'));
-      expect(text, contains('"rank": 9'));
+      expect(text, contains('"$key": 2'));
+      expect(text, contains('"$key": 9'));
       if (anon) {
         expect(text, isNot(contains('objects')));
         expect(text, isNot(contains('actors')));
@@ -120,8 +126,8 @@ void main() {
         expect(text, contains('layer 2'));
         expect(
             text,
-            contains('Target parameters: (0,0) layer 1 B {"rank": 9}; '
-                '(0,0) layer 2 A {"rank": 2}'));
+            contains('Target parameters: (0,0) layer 1 B {"$key": 9}; '
+                '(0,0) layer 2 A {"$key": 2}'));
       } else {
         expect(text, contains('objects'));
         expect(text, contains('actors'));

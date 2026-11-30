@@ -5,7 +5,9 @@ Drives runner.py over stdin/stdout against a throwaway pack.
 """
 from __future__ import annotations
 
+import copy
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -309,33 +311,33 @@ def test_an_anonymous_rejection_detail_names_the_submitted_label():
 
 
 def test_anonymous_last_action_echoes_the_submitted_label():
-    """Labels are renumbered every turn. Selecting removes the re-tap action,
-    so looking the last action up among the new labels found nothing ("?");
-    the prompt must echo the label the agent actually sent."""
-    events = _run([{"action": "a1"}], "--anon")
-    assert events[0]["valid_actions"][0] == _SELECT
-    prompt = events[-1]["prompt"]
-    assert 'LAST ACTION: {"action": "a1"}\nBOARD BEFORE:' in prompt, prompt
-    assert '"?"' not in prompt, prompt
-    # Moves are now offered as a1..a4 (sorted: down, left, right, up); moving
-    # right echoes a3 whatever the following state numbers it as.
-    events = _run([{"action": "a1"}, {"action": "a3"}], "--anon")
-    prompt = [e for e in events if e["event"] == "state"][-1]["prompt"]
-    assert 'LAST ACTION: {"action": "a3"}\nBOARD BEFORE:' in prompt, prompt
+    # The select action is the fifth concrete label, even when it is the
+    # only move currently offered. It unlocks right (a3) on the next turn.
+    events = _run([{"action": "a5"}, {"action": "a3"}], "--anon")
+    states = [e for e in events if e["event"] == "state"]
+    assert 'AVAILABLE ACTIONS:\n{"action": "a5"}\n' in states[0]["prompt"]
+    assert 'LAST ACTION: {"action": "a5"}\nBOARD BEFORE:' in states[1]["prompt"]
+    assert 'LAST ACTION: {"action": "a3"}\nBOARD BEFORE:' in states[2]["prompt"]
 
 
 def test_anonymous_last_action_label_in_a_fixed_n_batch():
-    """Batch modes echo the submitted label too (the re-tap is gone from the
-    next state, so a lookup there printed "?"), and a batch resolves every
-    label against the one prompt it answers."""
     level = _level(None)
     level["loseConditions"][0]["config"]["limit"] = 9
-    events = _run([{"actions": [{"action": "a1"}]},
-                   {"actions": [{"action": "a3"}, {"action": "a2"}]}],
-                  "--anon", "--mode", "fixed-n", "--step-size", "2", level=level)
-    states = [e for e in events if e["event"] == "state"]
-    assert 'LAST ACTION: {"action": "a1"}\nBOARD BEFORE:' in states[1]["prompt"], states[1]
-    assert 'LAST ACTION: {"action": "a2"}\nBOARD BEFORE:' in states[2]["prompt"], states[2]
+    for mode in ("fixed-n", "flex-n", "full"):
+        events = _run([{"actions": [{"action": "a5"}, {"action": "a3"}]}],
+                      "--anon", "--mode", mode, "--step-size", "2", level=level)
+        assert not any(e["event"] == "rejected" for e in events)
+        assert events[-1]["actions_total"] == 2
+
+
+def test_anonymous_schema_handles_unknown_values_and_echoes_the_choice():
+    wrong = {"action": "a1", "p1": []}
+    select = {"action": "a2", "p1": [0, 0]}
+    events = _run([wrong, select], "--anon", "--anon-action-schema")
+    assert "AVAILABLE ACTIONS:" not in events[0]["prompt"]
+    assert '"p1": [x, y]' in events[0]["prompt"]
+    assert events[1]["reason"] == "schema"
+    assert "LAST ACTION: " + json.dumps(select) in events[-1]["prompt"]
 
 
 _IMAGE_NOTE = "(See the attached image of the current board."
@@ -381,6 +383,59 @@ def test_text_image_mode_keeps_the_grid_and_names_the_image_marks():
     assert ("The attached image is a sprite rendering of the current board "
             "(same state as the text grid above).\n"
             "Image marks: a gold ring marks the selected piece.\n") in prompt, prompt
+
+
+def test_anonymity_preserves_numeric_state_and_board_legend_readout_names():
+    game = copy.deepcopy(_GAME)
+    game["ui"] = {"readouts": [{"label": "Gauge", "variable": "meter"}]}
+    level = _level(None)
+    level["state"]["variables"] = {"meter": 4}
+    actor = level["board"]["layers"]["actors"]["entries"][0]
+    actor["tint"] = "violet"
+    level["goals"] = [{"id": "g", "type": "param_match", "config": {
+        "markerKind": "wall", "checkKind": "red", "checkParam": "tint", "checkValue": "violet",
+    }}]
+    anonymous = _run([], "--anon", game=game, level=level)[0]["prompt"]
+    assert "tint" not in anonymous and "violet" not in anonymous
+    key, value = re.search(r"where (p[0-9a-f]+) = (v[0-9a-f]+)", anonymous).groups()
+    assert f"{key}={value}" in anonymous
+    assert "Readout 1: 4" in anonymous and "Gauge" not in anonymous
+    assert "0 of 2 allowed" in anonymous
+    for legend in ("normal", "shown", "hidden"):
+        prompt = _run([], "--board-legend", legend, game=game, level=level)[0]["prompt"]
+        assert "Gauge: 4" in prompt
+
+
+def test_anonymous_object_ids_and_queue_entries_hide_authored_names():
+    level = _level(None)
+    level["board"]["multiCellObjects"] = [{
+        "id": "violet-container", "kind": "reservoir", "cells": [[1, 0]],
+        "params": {"queue": ["red", "violet-marker", 3]},
+    }]
+    named = _run([], level=level)[0]["prompt"]
+    anonymous = _run([], "--anon", level=level)[0]["prompt"]
+    assert "violet-container" in named and "red → violet-marker → 3" in named
+    assert all(word not in anonymous for word in ("violet", "reservoir"))
+    assert re.search(r"queue: [A-Z] → v[0-9a-f]+ → 3", anonymous)
+
+
+def test_catalog_includes_actions_requiring_an_initially_absent_kind():
+    from engines.python._game_def import GameDef
+    from engines.python._turn_engine import TurnEngine
+    from engines.python.anon import stable_action_labels
+    from engines.python.action_enum import enumerate_actions
+
+    game = copy.deepcopy(_GAME)
+    game["actions"].append({"id": "unlock", "entityKind": ["wall"], "params": {}})
+    level = _level(None)
+    definition = GameDef.from_dict(game)
+    present = TurnEngine(definition, level).state
+    level["board"]["layers"]["ground"]["entries"].clear()
+    absent = TurnEngine(definition, level).state
+    assert {"action": "unlock"} not in enumerate_actions(definition, absent)
+    assert {"action": "unlock"} in enumerate_actions(definition, present)
+    before, after = (stable_action_labels(definition, state) for state in (absent, present))
+    assert before == after and {"action": "unlock"} in before.values()
 
 
 def test_text_mode_has_no_image_notes():

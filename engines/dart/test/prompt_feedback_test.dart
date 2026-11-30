@@ -838,8 +838,11 @@ void main() {
 
     test('an anonymous LlmAgent echoes the label it submitted', () async {
       final o = _setup();
+      final labels = buildAnonReverseMap(AgentObservation.actionSpace(o.game, o.engine.state));
+      final tap = labels.entries.firstWhere((entry) =>
+          entry.value.actionId == 'tap_cell' && jsonEncode(entry.value.params['position']) == '[0,0]');
       final agent = LlmAgent(
-          provider: _FixedReply('{"action": "a2"}'),
+          provider: _FixedReply('{"action": "${tap.key}"}'),
           displayName: 'fixed',
           anonymize: true);
       GameAction? lastAction;
@@ -853,21 +856,15 @@ void main() {
           .result
           .actions
           .single;
-      expect(buildAnonReverseMap(first.validActions)['a2'], chosen);
+      expect(chosen.toJson(), tap.value.toJson());
       expect(o.engine.executeTurn(chosen).accepted, isTrue);
       lastAction = chosen;
       final second = obs();
-      // Re-tapping is no longer offered, so the new labels cannot name it.
-      final now = buildAnonReverseMap(second.validActions)
-          .entries
-          .where((e) =>
-              jsonEncode(e.value.toJson()) == jsonEncode(chosen.toJson()))
-          .map((e) => e.key)
-          .firstOrNull;
-      expect(now, isNot('a2'));
+      expect(second.validActions.map((a) => jsonEncode(a.toJson())),
+          isNot(contains(jsonEncode(chosen.toJson()))));
       await agent.act(second).last;
       expect(agent.lastPrompt,
-          contains('LAST ACTION: {"action": "a2"}\nBOARD BEFORE:'));
+          contains('LAST ACTION: {"action": "${tap.key}"}\nBOARD BEFORE:'));
     });
 
     test('board did not change note', () {

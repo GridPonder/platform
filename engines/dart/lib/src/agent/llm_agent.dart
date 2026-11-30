@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:llm_dart/llm_dart.dart';
 
 import 'agent.dart';
+import 'anonymous_fields.dart';
 import 'py_format.dart';
 import 'text_renderer.dart';
 import '../engine/goal_evaluator.dart';
@@ -141,11 +142,6 @@ class LlmAgent implements GridPonderAgent {
   /// The most recent prompt sent to the LLM. Null before the first call.
   String? lastPrompt;
 
-  /// Anonymous mode: the labels offered in the most recent prompt (encoded
-  /// action → label). The next observation's last action was chosen under
-  /// these labels, so it is echoed with them rather than the new state's.
-  Map<String, String> _lastLabels = const {};
-
   LlmAgent({
     required ChatCapability provider,
     required String displayName,
@@ -166,6 +162,9 @@ class LlmAgent implements GridPonderAgent {
 
   @override
   Stream<AgentActEvent> act(AgentObservation obs) async* {
+    final anonMap = anonymize
+        ? buildAnonReverseMap(AgentObservation.actionSpace(obs.game, obs.state))
+        : null;
     final prompt = LlmAgent.buildPrompt(
       obs,
       memory: _memory,
@@ -173,17 +172,9 @@ class LlmAgent implements GridPonderAgent {
       stepSize: stepSize,
       maxN: maxN,
       anonymize: anonymize,
-      lastActionLabel: anonymize && obs.lastAction != null
-          ? _lastLabels[pyJsonDumps(obs.lastAction!.toJson())]
-          : null,
+      actionLabels: anonMap,
     );
     lastPrompt = prompt;
-    if (anonymize) {
-      _lastLabels = {
-        for (final e in buildAnonReverseMap(obs.validActions).entries)
-          pyJsonDumps(e.value.toJson()): e.key,
-      };
-    }
 
     final thinkingBuffer = StringBuffer();
     final textBuffer = StringBuffer();
@@ -219,7 +210,6 @@ class LlmAgent implements GridPonderAgent {
     final thinking = hasThinking ? thinkingBuffer.toString() : responseText;
     final separateResponse = hasThinking ? responseText : null;
 
-    final anonMap = anonymize ? buildAnonReverseMap(obs.validActions) : null;
 
     if (inferenceMode == 'single') {
       final action = extractAction(responseText, obs, anonMap: anonMap);
@@ -343,8 +333,7 @@ class LlmAgent implements GridPonderAgent {
   /// When [anonymize] is true, entity kind names, action IDs, and game
   /// description are replaced with opaque labels (ARC-AGI style).
   /// [lastActionLabel] is the label the agent submitted for the last action;
-  /// anonymous prompts echo it (falling back to a lookup among the current
-  /// labels, which renumber every turn, when it is absent).
+  /// anonymous prompts echo it or look it up in the stable label table.
   static String buildPrompt(
     AgentObservation obs, {
     String memory = '',
@@ -356,23 +345,19 @@ class LlmAgent implements GridPonderAgent {
     Map<String, dynamic>? rejectedAction,
     String? rejectionDetail,
     String? lastActionLabel,
+    Map<String, GameAction>? actionLabels,
+    List<ActionDef>? actionShapes,
   }) {
     // ── Anon maps ────────────────────────────────────────────────────────────
     final kindToLabel =
         anonymize ? buildAnonKindToLabel(obs.game) : const <String, String>{};
     // Forward map: Python-JSON-encoded action → anon label (a1, a2, …)
-    final Map<String, String> actionForward;
-    if (anonymize) {
-      final sorted = List<GameAction>.from(obs.validActions)
-        ..sort((a, b) =>
-            pyJsonDumps(a.toJson()).compareTo(pyJsonDumps(b.toJson())));
-      actionForward = {
-        for (int i = 0; i < sorted.length; i++)
-          pyJsonDumps(sorted[i].toJson()): 'a${i + 1}',
-      };
-    } else {
-      actionForward = {};
-    }
+    final labels = actionLabels ?? (anonymize && actionShapes == null
+        ? buildAnonReverseMap(AgentObservation.actionSpace(obs.game, obs.state))
+        : const <String, GameAction>{});
+    final actionForward = {
+      for (final entry in labels.entries) pyJsonDumps(entry.value.toJson()): entry.key,
+    };
 
     // ── Goals ─────────────────────────────────────────────────────────────────
     final goalDescriptions = describeGoals(
@@ -416,7 +401,7 @@ class LlmAgent implements GridPonderAgent {
     // The inventory holds a kind id; an anonymous prompt shows its alias, as
     // the board and legend do, so the raw kind name never leaks.
     String shownItem(String item) =>
-        anonymize ? (kindToLabel[item] ?? item) : item;
+        anonymize ? (kindToLabel[item] ?? '?') : item;
     final inventoryLine = inv != null ? '\nInventory: ${shownItem(inv)}' : '';
 
     final movesLine = statusLines(obs.game, obs.level, obs.state,
@@ -430,11 +415,10 @@ class LlmAgent implements GridPonderAgent {
         : '';
 
     // ── Last action section ───────────────────────────────────────────────────
-    // In anonymous mode, prefer the label the agent submitted: labels are
-    // numbered over the state an action was chosen in, so the new state's
-    // labels can name it differently or not at all.
     final String lastActionShown;
-    if (obs.lastAction != null && anonymize) {
+    if (obs.lastAction != null && actionShapes != null) {
+      lastActionShown = lastActionLabel ?? "?";
+    } else if (obs.lastAction != null && anonymize) {
       final label = (lastActionLabel != null && lastActionLabel.isNotEmpty)
           ? lastActionLabel
           : actionForward[pyJsonDumps(obs.lastAction!.toJson())] ?? '?';
@@ -493,6 +477,10 @@ ${obs.boardText}$inventoryLine$movesLine''';
         ? '\nCURRENT LEVEL GUIDE:\n$guide\n'
         : '';
 
+    final formats = anonymize && actionShapes == null
+        ? ''
+        : _actionFormats(actionShapes ?? obs.game.actions, showAvailable: actionShapes == null);
+    final available = actionShapes == null ? 'AVAILABLE ACTIONS:\n$actionsDesc\n' : '';
     final header = '''$titleLine
 Minimize total actions — give up early if stuck rather than wasting moves.
 Attempt ${obs.attemptNumber} | Total actions across all attempts: ${obs.totalActionsAllAttempts}
@@ -500,21 +488,19 @@ $descriptionSection$guideSection$memorySection
 GOAL: $goalDescriptions
 $lastActionSection
 
-${_actionFormats(obs.game, anonymize)}AVAILABLE ACTIONS:
-$actionsDesc
-{"action": "give_up"} — reset and start a fresh attempt''';
+${formats}${available}{"action": "give_up"} — reset and start a fresh attempt''';
 
     // ── Examples ──────────────────────────────────────────────────────────────
     final String ex1, ex2;
-    if (anonymize) {
-      final n = obs.validActions.length;
-      ex1 = '{"action": "a1"}';
-      ex2 = n > 1 ? '{"action": "a$n"}' : ex1;
+    if (anonymize && actionShapes == null) {
+      final offered = obs.validActions.map((a) => actionForward[pyJsonDumps(a.toJson())]!).toList();
+      ex1 = pyJsonDumps({'action': offered.isEmpty ? 'give_up' : offered.first});
+      ex2 = pyJsonDumps({'action': offered.isEmpty ? 'give_up' : offered.last});
     } else {
       // Built from the declared action types only, so the examples are the
       // same on every turn. Mirrors `_format_examples` in
       // engines/python/observation.py.
-      final acts = obs.game.actions;
+      final acts = actionShapes ?? obs.game.actions;
       if (acts.isEmpty) {
         ex1 = ex2 = '{"action": "..."}';
       } else {
@@ -551,11 +537,10 @@ $actionsDesc
   /// Every action type the game declares, with its JSON shape. Mirrors
   /// `_action_formats` in engines/python/observation.py: AVAILABLE ACTIONS
   /// lists only what is effectful right now, so without this an action with
-  /// a precondition stays invisible until that moment. Empty in anon mode.
-  static String _actionFormats(GameDefinition game, bool anonymize) {
-    if (anonymize) return '';
+  /// a precondition stays invisible until that moment. Schema prompts supply aliases.
+  static String _actionFormats(List<ActionDef> actions, {required bool showAvailable}) {
     final lines = <String>[];
-    for (final a in game.actions) {
+    for (final a in actions) {
       final parts = <String>['"action": ${pyJsonDumps(a.id)}'];
       a.params.forEach((name, p) {
         final String shape;
@@ -570,9 +555,11 @@ $actionsDesc
       });
       lines.add('{${parts.join(', ')}}');
     }
-    return 'ACTION FORMATS (every action type in this game; one not under '
-        'AVAILABLE ACTIONS would have no effect in the current state):\n'
-        '${lines.join('\n')}\n\n';
+    final heading = showAvailable
+        ? 'ACTION FORMATS (every action type in this game; one not under '
+            'AVAILABLE ACTIONS would have no effect in the current state):'
+        : 'ACTION FORMATS (current legality is hidden):';
+    return '$heading\n${lines.join('\n')}\n\n';
   }
 
   /// The coordinate convention, stated once in every text-mode prompt.
@@ -799,7 +786,7 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
     Map<String, String> kindToLabel = const {},
   }) {
     String nameOf(String kind) =>
-        anonymize ? (kindToLabel[kind] ?? kind) : game.observationName(kind);
+        anonymize ? (kindToLabel[kind] ?? '?') : game.observationName(kind);
 
     final lines = <String>[];
     Map<String, dynamic>? config;
@@ -871,7 +858,7 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
       final blank = readout.blankWhen;
       var shown = (blank != null && value is num && value == blank)
           ? '-'
-          : formatValue(value);
+          : formatValue(anonymize ? anonymousValue(value) : value);
       final maximum = state.variables[readout.maxVariable];
       if (value is num && value != blank && maximum is num) {
         shown += '/${formatValue(maximum)}';
@@ -1006,7 +993,7 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
     final names = [
       for (final owner in owners)
         kindToLabel != null
-            ? (kindToLabel[owner] ?? owner)
+            ? (kindToLabel[owner] ?? '?')
             : _resolveEntityName(game, owner, null)
     ];
 
@@ -1029,7 +1016,7 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
       if (raw is! Map) continue;
       final kind = raw['kind'] as String? ?? '';
       final label = kindToLabel != null
-          ? (kindToLabel[kind] ?? kind)
+          ? (kindToLabel[kind] ?? '?')
           : _resolveEntityName(game, kind, null);
       head = '$head, and each must own exactly ${balanceQuotaCount(Map<String, dynamic>.from(raw))} $label cell(s)';
     }
@@ -1211,10 +1198,12 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
               final values = cell is Map ? cell : const {};
               final required = {
                 for (final key in matchParams)
-                  if (values.containsKey(key)) key: values[key],
+                  if (values.containsKey(key))
+                    (anon ? fieldAlias(key) : key): anon ? anonymousValue(values[key]) : values[key],
               };
               final missing = matchParams
                   .where((key) => !values.containsKey(key))
+                  .map((key) => anon ? fieldAlias(key) : key)
                   .toList()
                 ..sort();
               final layerName =
@@ -1326,13 +1315,17 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
 
     String _name(String? kindId, String fallback) {
       if (kindId == null) return fallback;
-      if (kindToLabel != null) return kindToLabel[kindId] ?? kindId;
+      if (kindToLabel != null) return kindToLabel[kindId] ?? '?';
       return game.observationName(kindId);
     }
 
     final markerName = _name(markerKind, 'target');
     final checkName = _name(checkKind, 'piece');
 
+    if (kindToLabel != null && checkParam != null) {
+      return 'Place a $checkName on every $markerName where '
+          '${fieldAlias(checkParam)} = ${pyStr(anonymousValue(checkValue))}';
+    }
     if (checkParam == 'sides' && checkValue == 15) {
       return 'Fill every $markerName cell with a complete $checkName (all 4 sides connected)';
     }
@@ -1405,7 +1398,7 @@ Choose the action most likely to reach the goal in fewest total actions (summed 
       }
     }
     if (resolvedKind != null) {
-      return kindToLabel[resolvedKind] ?? resolvedKind;
+      return kindToLabel[resolvedKind] ?? '?';
     }
     return '?';
   }

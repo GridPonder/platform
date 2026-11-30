@@ -3,6 +3,7 @@
 Renders a GameState as a compact Unicode grid string.
 """
 from __future__ import annotations
+from .anon import anonymous_value, field_alias
 from ._models import Board, GameState, Pos
 from ._systems import observation_systems
 
@@ -117,7 +118,8 @@ def render(
         parts.append(f"Each character is one cell, each line is one row. Legend: {legend}")
 
     numbers_block = _build_numbers_block(
-        state, effective_game, concealed_positions, layer_order
+        state, effective_game, concealed_positions, layer_order,
+        anonymous=kind_symbol_overrides is not None and not randomized_symbols,
     )
     if numbers_block:
         parts.append(numbers_block)
@@ -154,6 +156,7 @@ def render(
         kind_symbol_overrides,
         concealed_positions,
         layer_order,
+        anonymous=kind_symbol_overrides is not None and not randomized_symbols,
     )
     if entity_state_block:
         parts.append(entity_state_block)
@@ -290,9 +293,12 @@ def _build_legend(
                 sym = kind_def.get("observationSymbol") or kind_def["symbol"]
                 if sym.isspace():
                     sym = _VISIBLE_SPACE
-                desc = game_def.observation_description(entity.kind)
-                name = game_def.observation_name(entity.kind)
-                label = f"{name} ({desc})" if desc else name
+                if kind_symbol_overrides is not None:
+                    label = "?"
+                else:
+                    desc = game_def.observation_description(entity.kind)
+                    name = game_def.observation_name(entity.kind)
+                    label = f"{name} ({desc})" if desc else name
             if sym in seen or _is_legend_redundant(sym, label):
                 continue
             seen[sym] = label
@@ -497,6 +503,7 @@ def _build_numbers_block(
     game_def,
     concealed_positions: set[Pos],
     layer_order: list[str],
+    *, anonymous: bool,
 ) -> str:
     entries_list: list[str] = []
     for y in range(state.board.height):
@@ -514,7 +521,8 @@ def _build_numbers_block(
                 param_val = entity.params.get(kind_def["symbolParam"])
                 if param_val is None:
                     break
-                entries_list.append(f"({x},{y})={param_val}")
+                value = anonymous_value(param_val) if anonymous else param_val
+                entries_list.append(f"({x},{y})={value}")
                 break
     if not entries_list:
         return ""
@@ -527,6 +535,7 @@ def _build_entity_state_block(
     kind_symbol_overrides: dict[str, str] | None,
     concealed_positions: set[Pos],
     layer_order: list[str],
+    *, anonymous: bool,
 ) -> str:
     """Expose per-entity state that cannot be encoded in one grid symbol."""
     entries: list[str] = []
@@ -552,6 +561,8 @@ def _build_entity_state_block(
                 name = kind_symbol_overrides.get(entity.kind, "?")
             else:
                 name = game_def.observation_name(entity.kind)
+            if anonymous:
+                details = anonymous_value(details)
             rendered = ", ".join(
                 f"{key}={value}" for key, value in sorted(details.items())
             )
@@ -559,9 +570,11 @@ def _build_entity_state_block(
 
     avatar = state.avatar
     if avatar.enabled and avatar.position is not None:
+        key = field_alias("facing") if anonymous else "facing"
+        value = anonymous_value(avatar.facing) if anonymous else avatar.facing
         entries.append(
             f"  ({avatar.position.x},{avatar.position.y}) avatar: "
-            f"facing={avatar.facing}"
+            f"{key}={value}"
         )
 
     if not entries:
@@ -587,7 +600,7 @@ def _build_mco_block(state: GameState, game_def, kind_symbol_overrides, systems,
             public_piece_index += 1
             piece_name = f"Piece {public_piece_index}"
         else:
-            piece_name = mco.id
+            piece_name = field_alias(mco.id, "o") if kind_symbol_overrides is not None else mco.id
         parts.append(f"  {piece_name} [{label}]")
 
         # Public details owned by the systems that act on this object, in
@@ -629,8 +642,8 @@ def _build_mco_block(state: GameState, game_def, kind_symbol_overrides, systems,
             spawn_str = f" (next spawns at ({spawn_pos.x},{spawn_pos.y}))" if spawn_pos else ""
             if remaining:
                 queue_str = " → ".join(
-                    (kind_symbol_overrides or {}).get(str(value), str(value))
-                    if randomized_symbols else str(value)
+                    str(kind_symbol_overrides.get(str(value), anonymous_value(value)))
+                    if kind_symbol_overrides is not None else str(value)
                     for value in remaining
                 )
                 parts.append(f"    queue{spawn_str}: {queue_str}")

@@ -196,6 +196,25 @@ def test_model_errors_are_not_counted_as_gameplay_failures() -> None:
         assert not result["success"]
 
 
+def test_unparseable_replies_retry_the_same_board_without_resets():
+    truncated = '<think>Maybe {"action":"give_up"}'
+    response = (truncated, 1, 4, 3, 3, 0.0, "")
+    for mode in ("single", "fixed-n", "flex-n", "full"):
+        with (patch.object(bench, "call_llm", return_value=response) as calls,
+              patch.object(bench, "PARSE_RETRIES", 1)):
+            result = bench.run_level(
+                "box_builder", "bb_001",
+                {"id": "fixture", "model": "fixture", "connector": "fake"},
+                {}, attempt_multiplier=1, total_multiplier=1, mode=mode, runner="python",
+                packs_dir=Path(__file__).resolve().parents[2] / "packs",
+            )
+        assert calls.call_count == result["llm_calls"] == 2
+        assert calls.call_args_list[0] == calls.call_args_list[1]
+        assert result["parse_retries"] == 1
+        assert result["model_error_type"] == "UnparseableReply"
+        assert result["actions_total"] == result["voluntary_resets"] == result["resets"] == 0
+
+
 if __name__ == "__main__":
     test_atomic_snapshot_and_eta()
     test_live_summary_ignores_completed_snapshot()

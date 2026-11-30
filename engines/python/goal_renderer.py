@@ -1,6 +1,7 @@
 """Goal renderer — Python port of goal description logic in llm_agent.dart."""
 from __future__ import annotations
 import json
+from .anon import anonymous_value, field_alias
 from typing import Any
 
 from ._goal import _quota_count, balance_connected_counts, balance_counts, balance_quota_tally
@@ -196,7 +197,7 @@ def _describe_balance(
     """
     owners = list(config.get("owners") or [])
     if kind_to_label is not None:
-        names = [kind_to_label.get(owner, owner) for owner in owners]
+        names = [kind_to_label.get(owner, "?") for owner in owners]
     else:
         names = [_resolve_entity_name(game_def, owner, None) for owner in owners]
 
@@ -216,7 +217,7 @@ def _describe_balance(
         if not isinstance(quota, dict):
             continue
         kind = quota.get("kind")
-        label = (kind_to_label.get(kind, kind) if kind_to_label is not None
+        label = (kind_to_label.get(kind, "?") if kind_to_label is not None
                  else _resolve_entity_name(game_def, kind, None))
         head = f"{head}, and each must own exactly {_quota_count(quota)} {label} cell(s)"
     if not owners:
@@ -310,7 +311,7 @@ def _resolve_entity_name_anon(
                 resolved = k_id
                 break
     if resolved is not None:
-        return kind_to_label.get(resolved, resolved)
+        return kind_to_label.get(resolved, "?")
     return "?"
 
 
@@ -421,6 +422,9 @@ def _render_target_grid(
                         values = cell if isinstance(cell, dict) else {}
                         required = {key: values[key] for key in match_params if key in values}
                         missing = sorted(match_params - values.keys())
+                        if anon:
+                            required = anonymous_value(required)
+                            missing = sorted(field_alias(key) for key in missing)
                         layer_name = f"layer {layer_order.index(layer_id) + 1}" if anon else layer_id
                         detail = (f"({x},{y}) {layer_name} {symbol_for(kind_id, cell)} "
                                   f"{json.dumps(required, sort_keys=True)}")
@@ -534,12 +538,15 @@ def _describe_param_match(
         if kind_id is None:
             return fallback
         if kind_to_label is not None:
-            return kind_to_label.get(kind_id, kind_id)
+            return kind_to_label.get(kind_id, "?")
         return game_def.observation_name(kind_id)
 
     marker_name = _name(marker_kind, "target")
     check_name = _name(check_kind, "piece")
 
+    if kind_to_label is not None and check_param is not None:
+        return (f"Place a {check_name} on every {marker_name} where "
+                f"{field_alias(check_param)} = {anonymous_value(check_value)}")
     if check_param == "sides" and check_value == 15:
         return f"Fill every {marker_name} cell with a complete {check_name} (all 4 sides connected)"
     return f"Place a {check_name} on every {marker_name} where {check_param} = {check_value}"

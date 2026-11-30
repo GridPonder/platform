@@ -147,19 +147,40 @@ class AgentObservation {
     LevelState state, {
     TurnEngine? engine,
   }) {
-    // Collect entity kinds currently present on the board for action filtering.
-    final presentKinds = <String>{};
-    for (final layer in state.board.layers.values) {
-      for (final entry in layer.entries()) {
-        presentKinds.add(entry.value.kind);
-      }
-    }
+    final actions = actionSpace(game, state, presentKinds: _presentKinds(state));
+    if (engine == null) return actions;
+    final beforeKey = stateKey(engine.state, game);
+    // Asked once per state: whether a turn that only advances the counter
+    // still changes what the board will do next.
+    final beatMatters = engine.turnCountMatters();
+    return actions
+        .where((a) => _isEffectful(engine, game, a, beforeKey, beatMatters))
+        .toList();
+  }
 
+  static Set<String> _presentKinds(LevelState state) => {
+    for (final layer in state.board.layers.values)
+      for (final entry in layer.entries()) entry.value.kind,
+  };
+
+  static bool _kindAvailable(ActionDef action, Set<String> presentKinds) =>
+      action.entityKind == null || action.entityKind!.any(presentKinds.contains);
+
+  /// Recheck a stable concrete label against the state at its execution turn.
+  static bool concreteMoveAvailable(TurnEngine engine, GameAction action) {
+    final game = engine.game;
+    final definition = game.actions.where((a) => a.id == action.actionId).firstOrNull;
+    return definition != null && _kindAvailable(definition, _presentKinds(engine.state)) &&
+        _isEffectful(engine, game, action, stateKey(engine.state, game), engine.turnCountMatters());
+  }
+
+  /// All concrete actions on this board, including those unlocked later.
+  static List<GameAction> actionSpace(GameDefinition game, LevelState state,
+      {Set<String>? presentKinds}) {
     final actions = <GameAction>[];
     for (final actionDef in game.actions) {
       // Skip actions whose required entity kind(s) are all absent from the board.
-      if (actionDef.entityKind != null &&
-          !actionDef.entityKind!.any(presentKinds.contains)) {
+      if (presentKinds != null && !_kindAvailable(actionDef, presentKinds)) {
         continue;
       }
       if (actionDef.params.isEmpty) {
@@ -174,14 +195,7 @@ class AgentObservation {
         );
       }
     }
-    if (engine == null) return actions;
-    final beforeKey = stateKey(engine.state, game);
-    // Asked once per state: whether a turn that only advances the counter
-    // still changes what the board will do next.
-    final beatMatters = engine.turnCountMatters();
-    return actions
-        .where((a) => _isEffectful(engine, game, a, beforeKey, beatMatters))
-        .toList();
+    return actions;
   }
 
   static void _enumerate(
@@ -531,7 +545,8 @@ class AgentRunner {
           break;
         }
 
-        if (action.actionId == unrecognisedAction.actionId) {
+        if (action.actionId == unrecognisedAction.actionId ||
+            (anonymize && !AgentObservation.concreteMoveAvailable(engine, action))) {
           totalSteps++;
           continue;
         }
