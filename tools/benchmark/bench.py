@@ -46,12 +46,11 @@ from agent_client import call_llm, extract_action, extract_action_lenient, extra
 
 # Opt-in parse tolerance (default off so existing scores are unchanged):
 #   GRIDPONDER_LENIENT_PARSE=1  last action object wins, missing closing braces repaired
-#   GRIDPONDER_PARSE_RETRIES=N  re-ask up to N times on an unparseable single-mode reply
-#                               instead of sending give_up (which resets the level)
+#   GRIDPONDER_PARSE_RETRIES=N  re-ask up to N times on an unparseable reply
 LENIENT_PARSE = os.environ.get("GRIDPONDER_LENIENT_PARSE", "") not in ("", "0")
 PARSE_RETRIES = int(os.environ.get("GRIDPONDER_PARSE_RETRIES", "0") or 0)
 from connector_api import estimate_cost
-from run_protocol import batch_settings, run_protocol
+from run_protocol import anon_metadata, batch_settings, is_scored_level, run_protocol
 from instructions import (
     InstructionPayload,
     compose_study_prompt,
@@ -189,6 +188,7 @@ def run_level(
     board_legend: str = "normal",
     legend_seed: int = 0,
     legend_quiz: bool = False,
+    anon_action_schema: bool = False,
 ) -> dict[str, Any]:
     """Run one level with one model variant. Returns a result dict.
 
@@ -204,6 +204,8 @@ def run_level(
         game_notebook: Bounded cross-level notebook; ignored by legacy runs.
         result_context: Additional immutable study provenance copied to the result.
     """
+    if anon_action_schema and not anon:
+        raise ValueError("--anon-action-schema requires --anon")
     if game_notebook and instruction_payload is None:
         raise ValueError("game_notebook requires instruction_payload")
     if instruction_payload is not None and anon:
@@ -257,6 +259,7 @@ def run_level(
         cmd += ["--max-n", str(max_n)]
     if anon:
         cmd += ["--anon"]
+        cmd.append("--anon-action-schema" if anon_action_schema else "--anon-stable-labels")
     if single_attempt:
         cmd += ["--single-attempt"]
     if no_rules:
@@ -305,6 +308,7 @@ def run_level(
     last_call_latency_ms: float | None = None
     last_model_error_type: str | None = None
     model_error: str | None = None
+    failure_reason: str | None = None
     last_state: dict[str, Any] = {}
     initial_base_prompt_digest: str | None = None
     initial_prompt_digest: str | None = None
@@ -522,6 +526,23 @@ def run_level(
                         llm_entry["reasoning"] = reasoning_text
                     if "observation_fresh" in event:
                         llm_entry["observation_fresh"] = event["observation_fresh"]
+                    if mode == "single":
+                        action = (
+                            extract_action_lenient(response_text)
+                            if LENIENT_PARSE
+                            else extract_action(response_text)
+                        )
+                        payload = action
+                    else:
+                        cap = step_size if mode == "fixed-n" else (max_n if mode == "flex-n" else None)
+                        actions, memory = extract_actions_list(response_text, max_n=cap)
+                        payload = {"actions": actions} if actions else None
+                        if payload is not None and memory:
+                            payload["memory"] = memory
+
+                    if payload is None:
+                        llm_entry["parse_failed"] = True
+                        llm_entry["parse_failed_retry"] = parse_tries_left > 0
                     llm_log.append(llm_entry)
                     _append_call_log(pack_id, level_id, model, variant, mode, {
                         "call": llm_calls,
@@ -531,34 +552,16 @@ def run_level(
                         **llm_entry,
                     })
 
-                    if mode == "single":
-                        action = (
-                            extract_action_lenient(response_text)
-                            if LENIENT_PARSE
-                            else extract_action(response_text)
-                        )
-                        if action is None and parse_tries_left > 0:
+                    if payload is None:
+                        if parse_tries_left > 0:
                             parse_tries_left -= 1
                             parse_retries_total += 1
-                            llm_entry["parse_failed_retry"] = True
                             continue
-                        if action is None:
-                            action = {
-                                "action": "give_up",
-                                "memory": "Could not parse a valid action from response.",
-                            }
-                        send(action)
-                    else:
-                        cap = step_size if mode == "fixed-n" else (max_n if mode == "flex-n" else None)
-                        actions, memory = extract_actions_list(response_text, max_n=cap)
-                        if not actions:
-                            _send_give_up(send, mode, "Could not parse valid actions from response.")
-                        else:
-                            payload: dict[str, Any] = {"actions": actions}
-                            if memory:
-                                payload["memory"] = memory
-                            send(payload)
-
+                        failure_reason = "unparseable_reply"
+                        final_event = {**last_state, "event": "lost", "attempts": event.get("attempt", 1)}
+                        stop_run = True
+                        break
+                    send(payload)
                     break
                 if stop_run:
                     break
@@ -641,6 +644,7 @@ def run_level(
         "reasoning": variant.get("reasoning", False),
         "inference_mode": mode,
         "anon": anon,
+        **anon_metadata(anon, anon_action_schema),
         **({"no_rules": True} if no_rules else {}),
         **({"observation_interval": observation_interval} if observation_interval > 1 else {}),
         **legend_metadata(board_legend, legend_seed),
@@ -700,6 +704,8 @@ def run_level(
 
     if runner_error is not None:
         result["error"] = runner_error
+    if failure_reason is not None:
+        result["failure_reason"] = failure_reason
     if model_error is not None:
         result["model_error_type"] = last_model_error_type
         result["llm_attempts"] = llm_attempts
@@ -768,7 +774,7 @@ def load_completed(
     results_base: Path, settings: dict, scan_dir: Path | None = None,
 ) -> set[tuple[str, str, str]]:
     """Scan JSONL runs and return (model_id, pack_id, level_id) triples
-    that already have a successful (non-error) result under the same run
+    that already have a scored result under the same run
     protocol as *settings* (run_meta fields; see run_protocol.py). Older
     files that predate a setting count as its default.
 
@@ -794,7 +800,7 @@ def load_completed(
                     continue
                 if rec.get("type") == "run_meta":
                     matches = run_protocol(rec) == wanted
-                elif rec.get("type") == "level" and matches and "error" not in rec:
+                elif rec.get("type") == "level" and matches and is_scored_level(rec):
                     done.add((rec["model_id"], rec["pack_id"], rec["level_id"]))
     return done
 
@@ -858,7 +864,7 @@ def validate_board_legend(legend: str, anon: bool, no_rules: bool, input_mode: s
 
 
 def legend_metadata(legend: str, seed: int) -> dict:
-    return {"board_legend": legend, "legend_seed": seed} if legend != "normal" else {}
+    return {"board_legend": legend, "legend_seed": seed, "readout_labels": "named"} if legend != "normal" else {}
 
 
 def main() -> None:
@@ -923,6 +929,10 @@ def main() -> None:
                              "resetting, and the prompt says so (Python runner only)")
     parser.add_argument("--anon", action="store_true",
                         help="Anonymise entity kinds and action IDs (ARC-AGI style)")
+    labels = parser.add_mutually_exclusive_group()
+    labels.add_argument("--anon-stable-labels", action="store_true", help="Explicit default for --anon")
+    labels.add_argument("--anon-action-schema", action="store_true",
+                        help="Show stable action and parameter aliases without listing legal moves")
     parser.add_argument("--max-attempts", type=int, default=None,
                         help="Attempts per run: a loss resets the board until this many "
                              "attempts are used (runner default when omitted: 1, a loss "
@@ -962,6 +972,8 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if (args.anon_action_schema or args.anon_stable_labels) and not args.anon:
+        parser.error("anonymous label options require --anon")
     run_id = str(uuid.uuid4())
 
     # Prevent macOS from sleeping during a long benchmark run.
@@ -1027,6 +1039,7 @@ def main() -> None:
         **legend_metadata(args.board_legend, args.legend_seed),
         **({"legend_quiz": True} if args.legend_quiz else {}),
         "anon": args.anon,
+        **anon_metadata(args.anon, args.anon_action_schema),
         **({"no_rules": True} if args.no_rules else {}),
         **({"max_attempts": args.max_attempts} if args.max_attempts is not None else {}),
         **({"full_attempts": True} if args.full_attempts else {}),
@@ -1059,10 +1072,12 @@ def main() -> None:
         observation_tag = f"_obs{args.observation_interval}"
     if args.board_legend != "normal":
         mode_label += f", board legend {args.board_legend}"
-        observation_tag += f"_legend-{args.board_legend}-{args.legend_seed}"
+        observation_tag += f"_legend-{args.board_legend}-{args.legend_seed}_named-readouts"
     if args.legend_quiz:
         observation_tag += "_quiz"
-    anon_label = " [anon]" if args.anon else (" [no-rules]" if args.no_rules else "")
+    anon_label = " [no-rules]" if args.no_rules else ""
+    if args.anon:
+        anon_label = " [anon schema]" if args.anon_action_schema else " [anon stable labels]"
     input_label = "" if args.input == "text" else f" [{args.input}]"
     print(f"Benchmark [{mode_label}]{anon_label}{input_label}: {total} run(s) — "
           f"{len(model_variants)} model variant(s) × "
@@ -1083,6 +1098,7 @@ def main() -> None:
     # each worker writes its own meta file to avoid races.
     run_config = {
         "schema_version": 2,
+        **protocol_settings,
         "run_id": run_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "suite": args.suite,
@@ -1106,15 +1122,17 @@ def main() -> None:
         "total_work_items": total,
         "source": source_snapshot(SCRIPT_DIR.parent.parent, args.packs_dir),
     }
+    anon_tag = "_norules" if args.no_rules else ""
+    if args.anon:
+        anon_tag = "_anon_schema" if args.anon_action_schema else "_anon_stable"
     # File-name suffix that uniquely identifies this (mode, anon, input) bucket.
     _input_tag = "" if args.input == "text" else f"_{args.input.replace('+', '-')}"
     if args.run_dir:
         _mode_tag = args.mode
         if args.mode == "flex-n":
             _mode_tag = f"flex-{args.max_n}" if args.max_n else "flex-n"
-        _anon_tag = "_anon" if args.anon else ("_norules" if args.no_rules else "")
         _model_tag = (args.models[0] if args.models else "all")
-        meta_file = RESULTS_DIR / f"meta_{_model_tag}_{_mode_tag}{_anon_tag}{_input_tag}{observation_tag}.json"
+        meta_file = RESULTS_DIR / f"meta_{_model_tag}_{_mode_tag}{anon_tag}{_input_tag}{observation_tag}.json"
     else:
         meta_file = RESULTS_DIR / "meta.json"
     with open(meta_file, "w") as f:
@@ -1139,7 +1157,6 @@ def main() -> None:
     mode_tag = args.mode
     if args.mode == "flex-n":
         mode_tag = f"flex-{args.max_n}" if args.max_n else "flex-n"
-    anon_tag = "_anon" if args.anon else ("_norules" if args.no_rules else "")
     input_tag = "" if args.input == "text" else f"_{args.input.replace('+', '-')}"
 
     for full_id, items in by_variant.items():
@@ -1185,6 +1202,7 @@ def main() -> None:
                         max_n=args.max_n,
                         flex_penalty=args.flex_penalty,
                         anon=args.anon,
+                        anon_action_schema=args.anon_action_schema,
                         single_attempt=args.single_attempt,
                         no_rules=args.no_rules,
                         max_attempts=args.max_attempts,
@@ -1231,6 +1249,8 @@ def main() -> None:
                 )
                 if result.get("error"):
                     tqdm.write(f"  {result['error']}")
+                elif result.get("failure_reason") == "unparseable_reply":
+                    tqdm.write("  No parseable action after configured retries.")
                 if result.get("model_error_type") and result.get("llm_calls") == 0:
                     tqdm.write("  Stopping this model: no successful model calls. Fix the request error before running more levels.")
                     break

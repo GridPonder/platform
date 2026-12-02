@@ -44,6 +44,64 @@ opening prompt and the agent's final notes, then asks for the names of the
 opening grid and multi-cell object symbols. The quiz result leaves gameplay
 scoring intact.
 
+## Anonymous controls
+
+`--anon` assigns one label to each concrete move for the entire level, including
+resets. Each prompt lists the moves available on the current board. A submitted
+batch keeps its labels and each move is checked when it executes. Use
+`--anon-stable-labels` to request this default explicitly. Rebuild an older Dart
+runner with `make benchmark-build` or select `--runner python`.
+
+For a separate condition, `--anon --anon-action-schema` shows action
+types and parameter aliases instead of the legal move list. Rejected probes
+are recorded. Result metadata distinguishes `stable`, `schema`, and historical
+per-turn labels for resume and aggregation.
+
+Anonymous observations preserve coordinates, counts, move limits and numeric
+targets. Entity fields and categorical values use stable aliases that also
+appear in target descriptions. The named board-legend experiment keeps its
+readout labels in both legend conditions.
+
+A game loss normally ends the run. Use `--max-attempts 3` to allow learning
+across attempts under the configured action budget. An explicit `give_up`
+uses an attempt when `--give-up-uses-attempt` is set (Python runner).
+A model reply with no parseable action leaves the board untouched. Set
+`GRIDPONDER_PARSE_RETRIES=1` to request one more reply on the same observation.
+Exhausted retries count as a failed level with `failure_reason: unparseable_reply`.
+The result preserves call and token counts and is treated as completed by
+`--resume`.
+
+To verify a public reference solution offline with both engines:
+
+```bash
+make benchmark-build
+python3.11 tools/benchmark/check_prompt_parity.py --packs-dir packs \
+  --pack carrot_quest --level fw_001 --modes named,anon \
+  --dart-runner tools/benchmark/runner/runner --scenarios no
+```
+
+### Play an anonymous level in the terminal
+
+From the repository root, open the game and level menu with Python 3.11 or later.
+The playtest uses the anonymous benchmark runner and needs no model or API key.
+
+```bash
+python3.11 tools/benchmark/play_anonymous.py
+```
+
+Choose a game and level by number, or press Enter at the level menu to start
+the first level. After playing, the tool returns to the game menu. Use
+`--packs-dir /path/to/packs` to browse a different directory on your computer.
+
+To launch a specific level directly, pass the game and level IDs.
+
+```bash
+python3.11 tools/benchmark/play_anonymous.py carrot_quest fw_001
+```
+
+Enter an action label from the list. Use `d` to see the full model prompt,
+`give_up` to restart within the action budget, or `q` to leave the level.
+
 ## Model connectors
 
 Models use LiteLLM unless their registry entry sets `connector`. Additional

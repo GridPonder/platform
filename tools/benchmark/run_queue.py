@@ -45,7 +45,7 @@ from bench import (
 )
 from live_progress import progress_path, write_progress_snapshot
 from run_manifest import source_snapshot
-from run_protocol import batch_settings
+from run_protocol import anon_metadata, batch_settings
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 SCHEDULER_TYPE = "independent_model_executors"
@@ -87,7 +87,7 @@ def compute_output_key(full_variant_id: str, mode: str, max_n: int | None, anon:
     mode_tag = mode
     if mode == "flex-n":
         mode_tag = f"flex-{max_n}" if max_n else "flex-n"
-    anon_tag = "_anon" if anon else ""
+    anon_tag = "_anon_stable" if anon else ""
     input_tag = "" if input_mode == "text" else f"_{input_mode.replace('+', '-')}"
     return f"{full_variant_id}_{mode_tag}{anon_tag}{input_tag}"
 
@@ -172,7 +172,7 @@ def filter_completed(
         if key not in cache:
             cache[key] = load_completed(
                 RESULTS_BASE,
-                {"inference_mode": item.mode, "anon": item.anon,
+                {"inference_mode": item.mode, "anon": item.anon, **anon_metadata(item.anon),
                  "input_mode": item.input_mode,
                  **batch_settings(item.mode, item.max_n, flex_penalty)},
                 scan_dir=scan_dir,
@@ -198,6 +198,7 @@ def build_run_meta(item: WorkItem, args: argparse.Namespace) -> dict:
         "reasoning": item.variant.get("reasoning", False),
         "inference_mode": item.mode,
         "anon": item.anon,
+        **anon_metadata(item.anon),
         "input_mode": item.input_mode,
         **batch_settings(item.mode, item.max_n, args.flex_penalty),
         "attempt_multiplier": args.attempt_multiplier,

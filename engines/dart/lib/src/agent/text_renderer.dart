@@ -7,6 +7,7 @@ import '../models/position.dart';
 import '../engine/game_system.dart';
 import '../systems/system_registry.dart';
 import 'py_format.dart';
+import 'anonymous_fields.dart';
 
 /// Renders a [LevelState] as a compact text grid using Unicode symbols.
 ///
@@ -207,8 +208,8 @@ class TextRenderer {
           'Each character is one cell, each line is one row. Legend: $legend');
     }
 
-    final numbersBlock = _buildNumbersBlock(
-        state, effectiveGame, concealedPositions, layerOrder);
+    final numbersBlock = _buildNumbersBlock(state, effectiveGame, concealedPositions,
+        layerOrder, anonymous: kindSymbolOverrides != null);
     if (numbersBlock.isNotEmpty) parts.add(numbersBlock);
 
     final overlayBlock = _buildOverlayBlock(
@@ -314,7 +315,7 @@ class TextRenderer {
           sym = _visible(kindDef.observationSymbol ?? kindDef.symbol);
           final description = game.observationDescription(entity.kind);
           final desc = description != null ? ' ($description)' : '';
-          label = '${game.observationName(entity.kind)}$desc';
+          label = kindSymbolOverrides == null ? '${game.observationName(entity.kind)}$desc' : '?';
         }
 
         if (seen.containsKey(sym) || _isLegendRedundant(sym, label)) continue;
@@ -519,16 +520,21 @@ class TextRenderer {
         final name = kindSymbolOverrides != null
             ? (kindSymbolOverrides[entity.kind] ?? '?')
             : game.observationName(entity.kind);
-        final rendered =
-            keys.map((k) => '$k=${pyStr(entity.params[k])}').join(', ');
+        final fields = {for (final k in keys) k: entity.params[k]};
+        final shown = kindSymbolOverrides == null ? fields : anonymousValue(fields) as Map;
+        final labels = shown.keys.cast<String>().toList()..sort();
+        final rendered = labels.map((k) => '$k=${pyStr(shown[k])}').join(', ');
         entries.add('  (${entry.key.x},${entry.key.y}) $name: $rendered');
       }
     }
 
     final avatar = state.avatar;
     if (avatar.enabled && avatar.position != null) {
+      final key = kindSymbolOverrides == null ? 'facing' : fieldAlias('facing');
+      final facing = avatar.facing.toJson();
+      final value = kindSymbolOverrides == null ? facing : anonymousValue(facing);
       entries.add('  (${avatar.position!.x},${avatar.position!.y}) avatar: '
-          'facing=${avatar.facing.toJson()}');
+          '$key=$value');
     }
 
     if (entries.isEmpty) return '';
@@ -539,7 +545,7 @@ class TextRenderer {
   /// Appears below the legend so the LLM always knows precise values even when
   /// the grid symbol is compressed (A–F or ?).
   static String _buildNumbersBlock(LevelState state, GameDefinition game,
-      Set<Position> concealedPositions, List<String> layerOrder) {
+      Set<Position> concealedPositions, List<String> layerOrder, {required bool anonymous}) {
     final entries = <String>[];
     final w = state.board.width;
     final h = state.board.height;
@@ -554,7 +560,7 @@ class TextRenderer {
           if (kindDef?.symbolParam == null) continue;
           final paramVal = entity.param(kindDef!.symbolParam!);
           if (paramVal == null) break;
-          entries.add('($x,$y)=${pyStr(paramVal)}');
+          entries.add('($x,$y)=${pyStr(anonymous ? anonymousValue(paramVal) : paramVal)}');
           break;
         }
       }
@@ -577,7 +583,7 @@ class TextRenderer {
       final label =
           kindSymbolOverrides != null ? '?' : game.observationName(mco.kind);
       final isPublicPiece = game.hasTag(mco.kind, 'public_piece');
-      final pieceName = isPublicPiece ? 'Piece ${++publicPieceIndex}' : mco.id;
+      final pieceName = isPublicPiece ? 'Piece ${++publicPieceIndex}' : (kindSymbolOverrides == null ? mco.id : fieldAlias(mco.id, 'o'));
       sb.writeln('  $pieceName [$label]');
 
       // Public details owned by the systems that act on this object, in
@@ -626,7 +632,8 @@ class TextRenderer {
         final spawnStr =
             spawnPos != null ? ' (next spawns at (${spawnPos.x},${spawnPos.y}))' : '';
         if (remaining.isNotEmpty) {
-          final queueStr = remaining.map(pyStr).join(' → ');
+          final queueStr = remaining.map((item) => pyStr(kindSymbolOverrides == null
+              ? item : kindSymbolOverrides[item] ?? anonymousValue(item))).join(' → ');
           sb.writeln('    queue$spawnStr: $queueStr');
         } else {
           sb.writeln('    queue$spawnStr: (empty)');

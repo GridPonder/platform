@@ -36,7 +36,7 @@ import sys
 sys.path.insert(0, str(SCRIPT_DIR.parent.parent))
 from engines.python.level_metrics import playable_cell_count
 sys.path.insert(0, str(SCRIPT_DIR))
-from run_protocol import CONDITION_FIELDS, run_condition
+from run_protocol import CONDITION_FIELDS, is_scored_level, run_condition
 
 _level_metrics_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -106,7 +106,7 @@ def load_results(results_dir: Path, mode_filter: str | None = None) -> dict[str,
 
 def compute_stats(levels: list[dict]) -> dict[str, Any]:
     """Compute aggregate stats for a list of level results."""
-    valid = [l for l in levels if "error" not in l]
+    valid = [l for l in levels if is_scored_level(l)]
     if not valid:
         return {
             "success_rate": 0.0,
@@ -306,7 +306,7 @@ def build_leaderboard(data: dict[str, dict]) -> dict:
         })
 
         for l in levels:
-            if "error" in l or l.get("gold_path_length") is None:
+            if not is_scored_level(l) or l.get("gold_path_length") is None:
                 continue
             metrics = level_metrics(l["pack_id"], l["level_id"])
             level_rows.append([
