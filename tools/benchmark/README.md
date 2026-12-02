@@ -67,7 +67,9 @@ across attempts under the configured action budget. An explicit `give_up`
 uses an attempt when `--give-up-uses-attempt` is set (Python runner).
 A model reply with no parseable action leaves the board untouched. Set
 `GRIDPONDER_PARSE_RETRIES=1` to request one more reply on the same observation.
-Exhausted retries produce a protocol error and preserve call and token counts.
+Exhausted retries count as a failed level with `failure_reason: unparseable_reply`.
+The result preserves call and token counts and is treated as completed by
+`--resume`.
 
 To verify a public reference solution offline with both engines:
 

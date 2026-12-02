@@ -211,7 +211,9 @@ def test_unparseable_replies_retry_the_same_board_without_resets():
         assert calls.call_count == result["llm_calls"] == 2
         assert calls.call_args_list[0] == calls.call_args_list[1]
         assert result["parse_retries"] == 1
-        assert result["model_error_type"] == "UnparseableReply"
+        assert result["failure_reason"] == "unparseable_reply"
+        assert not result["success"] and result["aggregate_score"] == 0
+        assert "error" not in result
         assert result["actions_total"] == result["voluntary_resets"] == result["resets"] == 0
 
 

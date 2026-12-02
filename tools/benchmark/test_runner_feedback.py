@@ -415,8 +415,32 @@ def test_anonymous_object_ids_and_queue_entries_hide_authored_names():
     named = _run([], level=level)[0]["prompt"]
     anonymous = _run([], "--anon", level=level)[0]["prompt"]
     assert "violet-container" in named and "red → violet-marker → 3" in named
+    for legend in ("shown", "hidden"):
+        prompt = _run([], "--board-legend", legend, level=level)[0]["prompt"]
+        assert "violet-container" in prompt
+        assert "red → violet-marker → 3" in prompt
     assert all(word not in anonymous for word in ("violet", "reservoir"))
     assert re.search(r"queue: [A-Z] → v[0-9a-f]+ → 3", anonymous)
+
+
+def test_terminal_playtest_keeps_board_sections(capsys):
+    from play_anonymous import show_turn
+
+    show_turn(
+        "GOAL: Clear A\nLAST ACTION: {\"action\": \"a1\"}\n"
+        "BOARD BEFORE:\nNA\n\nNumber values: (0,0)=2\n\n"
+        "BOARD AFTER (current):\nAN\n\nNumber values: (1,0)=2\n\n"
+        "Active region: (1,0)\n\nEntity state:\n  (0,0) A: p1=v1\n"
+        "Moves this attempt: 1 of 3 allowed\n\n"
+        "Compare the two boards to understand what happened.\n\n"
+        "AVAILABLE ACTIONS:\n{\"action\": \"a2\"}\n"
+    )
+    output = capsys.readouterr().out
+    assert "Number values: (0,0)=2" in output
+    assert "Number values: (1,0)=2" in output
+    assert "Active region:" in output and "Entity state:" in output
+    assert "Moves this attempt: 1 of 3 allowed" in output
+    assert "Compare the two boards" not in output
 
 
 def test_catalog_includes_actions_requiring_an_initially_absent_kind():

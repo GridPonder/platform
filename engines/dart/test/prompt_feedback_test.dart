@@ -867,6 +867,41 @@ void main() {
           contains('LAST ACTION: {"action": "${tap.key}"}\nBOARD BEFORE:'));
     });
 
+    test('anonymous rejection ends the batch and is shown on the next prompt',
+        () async {
+      final o = _setup();
+      final labels = buildAnonReverseMap(
+          AgentObservation.actionSpace(o.game, o.engine.state));
+      final select = labels.entries
+          .firstWhere((entry) =>
+              entry.value.actionId == 'tap_cell' &&
+              jsonEncode(entry.value.params['position']) == '[0,0]')
+          .key;
+      final move = labels.entries
+          .firstWhere((entry) =>
+              entry.value.actionId == 'move' &&
+              entry.value.params['direction'] == 'right')
+          .key;
+      final agent = LlmAgent(
+        provider: _FixedReply(jsonEncode([
+          {'action': select}, {'action': select}, {'action': move},
+        ])),
+        displayName: 'fixed',
+        inferenceMode: 'fixed-n',
+        anonymize: true,
+      );
+      final events = await AgentRunner()
+          .run(o.engine, agent, anonymize: true, maxSteps: 3,
+              stepDelay: Duration.zero)
+          .toList();
+      expect(events.whereType<AgentStepActed>().length, 1);
+      expect(events[1], isA<AgentStepRejected>());
+      expect(o.engine.state.actionCount, 0);
+      expect(agent.lastPrompt,
+          contains('LAST ACTION: {"action": "$select"} — REJECTED'));
+      expect(agent.lastPrompt, isNot(contains('tap_cell')));
+    });
+
     test('board did not change note', () {
       final o = _setup();
       o.act('tap_cell', {

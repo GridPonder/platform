@@ -588,6 +588,7 @@ def _build_mco_block(state: GameState, game_def, kind_symbol_overrides, systems,
         return ""
 
     parts: list[str] = ["Multi-cell objects:"]
+    anonymous = kind_symbol_overrides is not None and not randomized_symbols
     public_piece_index = 0
     for mco in state.board.multi_cell_objects:
         if randomized_symbols:
@@ -600,7 +601,7 @@ def _build_mco_block(state: GameState, game_def, kind_symbol_overrides, systems,
             public_piece_index += 1
             piece_name = f"Piece {public_piece_index}"
         else:
-            piece_name = field_alias(mco.id, "o") if kind_symbol_overrides is not None else mco.id
+            piece_name = field_alias(mco.id, "o") if anonymous else mco.id
         parts.append(f"  {piece_name} [{label}]")
 
         # Public details owned by the systems that act on this object, in
@@ -642,8 +643,7 @@ def _build_mco_block(state: GameState, game_def, kind_symbol_overrides, systems,
             spawn_str = f" (next spawns at ({spawn_pos.x},{spawn_pos.y}))" if spawn_pos else ""
             if remaining:
                 queue_str = " → ".join(
-                    str(kind_symbol_overrides.get(str(value), anonymous_value(value)))
-                    if kind_symbol_overrides is not None else str(value)
+                    str(kind_symbol_overrides.get(str(value), anonymous_value(value)) if anonymous else value)
                     for value in remaining
                 )
                 parts.append(f"    queue{spawn_str}: {queue_str}")

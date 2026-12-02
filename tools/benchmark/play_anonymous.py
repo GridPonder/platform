@@ -16,6 +16,8 @@ PACKS_DIR = SCRIPT_DIR.parents[1] / "packs"
 
 def show_turn(prompt):
     observation, _, actions = prompt.partition("\nAVAILABLE ACTIONS:\n")
+    # The board blocks can contain several paragraphs of gameplay state.
+    observation = observation.partition("\n\nCompare the two boards")[0].rstrip()
     action_line = actions.partition("\n")[0]
     labels = [entry["action"] for entry in json.loads(f"[{action_line}]")]
     goal = re.search(
@@ -27,22 +29,15 @@ def show_turn(prompt):
         print(textwrap.indent(goal[1].strip(), "  "))
 
     for label, heading in [
+        ("Previous attempt", r"^PREVIOUS ATTEMPT: (.*)$"),
         ("Previous action", r"^LAST ACTION: (.*)$"),
-        ("Previous board", r"^BOARD BEFORE:\n([\s\S]*?)(?=\n\n|\Z)"),
-        ("Current board", r"^(?:CURRENT BOARD[^\n]*|BOARD AFTER[^\n]*):\n([\s\S]*?)(?=\n\n|\Z)"),
+        ("Previous board", r"^BOARD BEFORE:\n([\s\S]*?)(?=^BOARD AFTER|\Z)"),
+        ("Current board", r"^(?:CURRENT BOARD[^\n]*|BOARD AFTER[^\n]*):\n([\s\S]+)\Z"),
     ]:
         match = re.search(heading, observation, re.MULTILINE)
         if match:
             print(f"\n{label}")
-            print(textwrap.indent(match[1], "  "))
-    state = re.findall(
-        r"^(?:Moves this attempt:|Inventory:|Selected:|Moves left:|Readout \d+:|The board did not change\.).*$",
-        observation, re.MULTILINE,
-    )
-    if state:
-        print()
-        for line in dict.fromkeys(state):
-            print("  " + line)
+            print(textwrap.indent(match[1].rstrip(), "  "))
     print("\nAvailable actions")
     width = max(20, shutil.get_terminal_size().columns)
     print(textwrap.fill("  ".join(labels) or "None", width=width,

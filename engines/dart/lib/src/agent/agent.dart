@@ -75,6 +75,9 @@ class AgentObservation {
   /// The action that was executed to reach the current state (null on first turn).
   final GameAction? lastAction;
 
+  /// The rejected action that ended the previous batch, if any.
+  final GameAction? rejectedAction;
+
   /// Text render of the board state before [lastAction] was applied (null on first turn).
   final String? previousBoardText;
 
@@ -95,6 +98,7 @@ class AgentObservation {
     this.attemptNumber = 1,
     this.totalActionsAllAttempts = 0,
     this.lastAction,
+    this.rejectedAction,
     this.previousBoardText,
     this.previousInventory,
     this.previousStatus,
@@ -107,6 +111,7 @@ class AgentObservation {
     int attemptNumber = 1,
     int totalActionsAllAttempts = 0,
     GameAction? lastAction,
+    GameAction? rejectedAction,
     String? previousBoardText,
     String? previousInventory,
     String? previousStatus,
@@ -123,6 +128,7 @@ class AgentObservation {
       attemptNumber: attemptNumber,
       totalActionsAllAttempts: totalActionsAllAttempts,
       lastAction: lastAction,
+      rejectedAction: rejectedAction,
       previousBoardText: previousBoardText,
       previousInventory: previousInventory,
       previousStatus: previousStatus,
@@ -405,6 +411,13 @@ class AgentStepActed extends AgentStepEvent {
   });
 }
 
+/// An action was rejected and the rest of the batch was discarded.
+class AgentStepRejected extends AgentStepEvent {
+  final AgentActResult result;
+  final String detail;
+  AgentStepRejected(this.result, this.detail);
+}
+
 /// The agent has updated its persistent memory for this level.
 class AgentStepMemoryUpdated extends AgentStepEvent {
   final String memory;
@@ -460,6 +473,7 @@ class AgentRunner {
     int attemptNumber = 1;
     int previousAttemptsActions = 0; // sum of actionCounts of completed attempts
     GameAction? lastAction;
+    GameAction? rejectedAction;
     String? previousBoardText;
     String? previousInventory;
     String? previousStatus;
@@ -471,6 +485,7 @@ class AgentRunner {
         engine.reset();
         attemptNumber++;
         lastAction = null;
+        rejectedAction = null;
         previousBoardText = null;
         previousInventory = null;
         previousStatus = null;
@@ -487,6 +502,7 @@ class AgentRunner {
         totalActionsAllAttempts:
             previousAttemptsActions + engine.state.actionCount,
         lastAction: lastAction,
+        rejectedAction: rejectedAction,
         previousBoardText: previousBoardText,
         previousInventory: previousInventory,
         previousStatus: previousStatus,
@@ -536,6 +552,7 @@ class AgentRunner {
           engine.reset();
           attemptNumber++;
           lastAction = null;
+          rejectedAction = null;
           previousBoardText = null;
           previousInventory = null;
           previousStatus = null;
@@ -545,18 +562,29 @@ class AgentRunner {
           break;
         }
 
-        if (action.actionId == unrecognisedAction.actionId ||
-            (anonymize && !AgentObservation.concreteMoveAvailable(engine, action))) {
-          totalSteps++;
+        final unrecognised = action.actionId == unrecognisedAction.actionId;
+        var accepted = false;
+        if (!unrecognised &&
+            (!anonymize || AgentObservation.concreteMoveAvailable(engine, action))) {
+          try {
+            accepted = engine.executeTurn(action).accepted;
+          } catch (_) {
+            // Treat a failed execution like an engine rejection.
+          }
+        }
+        if (!accepted) {
+          if (anonymize) {
+            rejectedAction = action;
+            totalSteps++;
+            yield AgentStepRejected(result, unrecognised
+                ? 'No valid action was returned.'
+                : 'The action is not available in the current state.');
+            break;
+          }
+          if (unrecognised) totalSteps++;
           continue;
         }
-
-        try {
-          engine.executeTurn(action);
-        } catch (_) {
-          // Engine rejected the action — skip and continue batch.
-          continue;
-        }
+        rejectedAction = null;
         lastAppliedAction = action;
         totalSteps++;
 

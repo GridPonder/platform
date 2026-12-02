@@ -165,6 +165,14 @@ class LlmAgent implements GridPonderAgent {
     final anonMap = anonymize
         ? buildAnonReverseMap(AgentObservation.actionSpace(obs.game, obs.state))
         : null;
+    final rejected = obs.rejectedAction;
+    final rejectedKey = rejected == null ? null : pyJsonDumps(rejected.toJson());
+    final rejectedLabel = rejectedKey == null
+        ? null
+        : anonMap?.entries
+            .where((entry) => pyJsonDumps(entry.value.toJson()) == rejectedKey)
+            .firstOrNull
+            ?.key;
     final prompt = LlmAgent.buildPrompt(
       obs,
       memory: _memory,
@@ -173,6 +181,12 @@ class LlmAgent implements GridPonderAgent {
       maxN: maxN,
       anonymize: anonymize,
       actionLabels: anonMap,
+      rejectedAction: anonymize && rejected != null
+          ? {'action': rejectedLabel ?? '?'}
+          : null,
+      rejectionDetail: rejected?.actionId == unrecognisedAction.actionId
+          ? 'no valid action was returned'
+          : null,
     );
     lastPrompt = prompt;
 
@@ -306,7 +320,7 @@ class LlmAgent implements GridPonderAgent {
       if (anonMap != null) {
         // Anon mode: reverse-map label (a1, a2, …) to real GameAction.
         final real = anonMap[actionId];
-        if (real != null) result.add(real);
+        result.add(real ?? unrecognisedAction);
         continue;
       }
       final params = Map<String, dynamic>.from(item as Map<String, dynamic>)

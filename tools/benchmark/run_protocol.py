@@ -62,6 +62,14 @@ def anon_metadata(anon: bool, schema: bool = False) -> dict:
     return {"anon_labels": "schema" if schema else "stable"} if anon else {}
 
 
+def is_scored_level(record: dict) -> bool:
+    """Include older runs that recorded an unparseable model reply as an error."""
+    return "error" not in record or (
+        record.get("model_error_type") == "UnparseableReply"
+        and (record.get("llm_calls") or 0) > 0
+    )
+
+
 def run_condition(meta: dict) -> dict[str, Any]:
     """The measured condition of a run, from its run_meta record."""
     condition = _normalised(meta, {**CONDITION_DEFAULTS, **LABEL_DEFAULTS})

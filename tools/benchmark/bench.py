@@ -50,7 +50,7 @@ from agent_client import call_llm, extract_action, extract_action_lenient, extra
 LENIENT_PARSE = os.environ.get("GRIDPONDER_LENIENT_PARSE", "") not in ("", "0")
 PARSE_RETRIES = int(os.environ.get("GRIDPONDER_PARSE_RETRIES", "0") or 0)
 from connector_api import estimate_cost
-from run_protocol import anon_metadata, batch_settings, run_protocol
+from run_protocol import anon_metadata, batch_settings, is_scored_level, run_protocol
 from instructions import (
     InstructionPayload,
     compose_study_prompt,
@@ -308,6 +308,7 @@ def run_level(
     last_call_latency_ms: float | None = None
     last_model_error_type: str | None = None
     model_error: str | None = None
+    failure_reason: str | None = None
     last_state: dict[str, Any] = {}
     initial_base_prompt_digest: str | None = None
     initial_prompt_digest: str | None = None
@@ -556,8 +557,8 @@ def run_level(
                             parse_tries_left -= 1
                             parse_retries_total += 1
                             continue
-                        model_error = "Unparseable model reply: no action returned"
-                        last_model_error_type = "UnparseableReply"
+                        failure_reason = "unparseable_reply"
+                        final_event = {**last_state, "event": "lost", "attempts": event.get("attempt", 1)}
                         stop_run = True
                         break
                     send(payload)
@@ -703,6 +704,8 @@ def run_level(
 
     if runner_error is not None:
         result["error"] = runner_error
+    if failure_reason is not None:
+        result["failure_reason"] = failure_reason
     if model_error is not None:
         result["model_error_type"] = last_model_error_type
         result["llm_attempts"] = llm_attempts
@@ -771,7 +774,7 @@ def load_completed(
     results_base: Path, settings: dict, scan_dir: Path | None = None,
 ) -> set[tuple[str, str, str]]:
     """Scan JSONL runs and return (model_id, pack_id, level_id) triples
-    that already have a successful (non-error) result under the same run
+    that already have a scored result under the same run
     protocol as *settings* (run_meta fields; see run_protocol.py). Older
     files that predate a setting count as its default.
 
@@ -797,7 +800,7 @@ def load_completed(
                     continue
                 if rec.get("type") == "run_meta":
                     matches = run_protocol(rec) == wanted
-                elif rec.get("type") == "level" and matches and "error" not in rec:
+                elif rec.get("type") == "level" and matches and is_scored_level(rec):
                     done.add((rec["model_id"], rec["pack_id"], rec["level_id"]))
     return done
 
@@ -1246,6 +1249,8 @@ def main() -> None:
                 )
                 if result.get("error"):
                     tqdm.write(f"  {result['error']}")
+                elif result.get("failure_reason") == "unparseable_reply":
+                    tqdm.write("  No parseable action after configured retries.")
                 if result.get("model_error_type") and result.get("llm_calls") == 0:
                     tqdm.write("  Stopping this model: no successful model calls. Fix the request error before running more levels.")
                     break
