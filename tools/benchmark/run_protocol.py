@@ -35,8 +35,11 @@ BATCH_DEFAULTS: dict[str, dict[str, Any]] = {
 }
 BATCH_SETTINGS: tuple[str, ...] = ("step_size", "max_n", "flex_penalty")
 
+# Appended after existing leaderboard columns for backwards compatibility.
+LABEL_DEFAULTS = {"anon_labels": None, "readout_labels": None}
+
 # Every field of a condition, in a stable order (leaderboard columns).
-CONDITION_FIELDS: tuple[str, ...] = (*CONDITION_DEFAULTS, *BATCH_SETTINGS)
+CONDITION_FIELDS: tuple[str, ...] = (*CONDITION_DEFAULTS, *BATCH_SETTINGS, *LABEL_DEFAULTS)
 
 # Settings a resumed run must also match. The seed pairs a shown-legend run
 # with a hidden-legend run, and the quiz adds a scored call after play, but
@@ -55,9 +58,30 @@ def _normalised(meta: dict, defaults: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+def anon_metadata(anon: bool, schema: bool = False) -> dict:
+    return {"anon_labels": "schema" if schema else "stable"} if anon else {}
+
+
+def is_scored_level(record: dict) -> bool:
+    """Include older runs that recorded an unparseable model reply as an error."""
+    return "error" not in record or (
+        record.get("model_error_type") == "UnparseableReply"
+        and (record.get("llm_calls") or 0) > 0
+    )
+
+
 def run_condition(meta: dict) -> dict[str, Any]:
     """The measured condition of a run, from its run_meta record."""
-    condition = _normalised(meta, CONDITION_DEFAULTS)
+    condition = _normalised(meta, {**CONDITION_DEFAULTS, **LABEL_DEFAULTS})
+    if condition["anon"] and condition["anon_labels"] is None:
+        if meta.get("anon_action_schema"):
+            condition["anon_labels"] = "historical_schema"
+        elif meta.get("anon_stable_labels"):
+            condition["anon_labels"] = "opening_catalog"
+        else:
+            condition["anon_labels"] = "per_turn"
+    if condition["board_legend"] != "normal" and condition["readout_labels"] is None:
+        condition["readout_labels"] = "numbered"
     batch = BATCH_DEFAULTS.get(condition["inference_mode"], {})
     for name in BATCH_SETTINGS:
         condition[name] = _normalised(meta, batch)[name] if name in batch else None

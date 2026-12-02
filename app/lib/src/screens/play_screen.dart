@@ -3379,6 +3379,15 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
             _lastResponse = event.result.responseText;
           });
           if (s.playbackMode == 'step' && event.isBatchEnd) _agentSub?.pause();
+        } else if (event is AgentStepRejected) {
+          setState(() {
+            _lastThinking = event.result.thinking;
+            _lastResponse = [
+              if (event.result.responseText case final String response) response,
+              'Action rejected. ${event.detail}',
+            ].join('\n\n');
+          });
+          if (s.playbackMode == 'step') _agentSub?.pause();
         } else if (event is AgentStepMemoryUpdated) {
           _agentMemory[levelId] = event.memory;
         } else if (event is AgentStepReset) {

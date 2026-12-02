@@ -192,8 +192,7 @@ def test_rejected_action_section():
 
 
 def test_anonymous_last_action_echoes_the_submitted_label():
-    """Labels renumber every turn; the submitted label is echoed, not a
-    lookup among the new state's labels (which may miss or mislabel it)."""
+    """Feedback echoes the submitted label even when the move is no longer offered."""
     game, level, engine = _setup()
     before = render(engine.state, game, include_legend=False,
                     kind_symbol_overrides=build_anon_kind_to_label(game))

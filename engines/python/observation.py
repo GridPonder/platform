@@ -12,7 +12,7 @@ from typing import Any
 from .text_renderer import render as render_board
 from .goal_renderer import render_goals
 from .action_enum import enumerate_actions
-from .anon import build_anon_kind_to_label, build_anon_reverse_map
+from .anon import anonymous_value, build_anon_kind_to_label, stable_action_labels
 from .gold_path import gold_path_length
 from ._models import Pos
 
@@ -124,6 +124,8 @@ def build_prompt(
     observation_actions: tuple[dict, ...] = (),
     observation_outcomes: tuple[str, ...] = (),
     board_legend: str = "normal",
+    action_labels: dict[str, dict] | None = None,
+    action_shapes: list[dict] | None = None,
 ) -> str:
     """Build the full LLM prompt string matching the Dart runner output.
 
@@ -169,11 +171,11 @@ def build_prompt(
     if anonymize:
         kind_to_label = build_anon_kind_to_label(game_def)
         kind_symbol_overrides = kind_to_label
-        sorted_actions = sorted(valid_actions, key=lambda a: json.dumps(a, sort_keys=True))
-        action_forward = {
-            json.dumps(a, sort_keys=True): f"a{i + 1}"
-            for i, a in enumerate(sorted_actions)
-        }
+        if action_shapes is None:
+            if action_labels is None:
+                action_labels = stable_action_labels(game_def, state)
+            action_forward = {json.dumps(action, sort_keys=True): alias
+                              for alias, action in action_labels.items()}
 
     # ── Board unchanged? (compared before any image-mode substitution) ────────
     board_unchanged = False
@@ -222,7 +224,9 @@ def build_prompt(
     )
 
     # ── Actions desc ──────────────────────────────────────────────────────────
-    if anonymize:
+    if action_shapes is not None:
+        actions_desc = ""
+    elif anonymize:
         actions_desc = ", ".join(
             '{"action": "' + (action_forward.get(json.dumps(a, sort_keys=True), "?")) + '"}'
             for a in valid_actions
@@ -237,13 +241,13 @@ def build_prompt(
     def _shown_item(item):
         if randomized_symbols:
             return (kind_symbol_overrides or {}).get(item, "?")
-        return kind_to_label.get(item, item) if anonymize else item
+        return kind_to_label.get(item, "?") if anonymize else item
 
     inventory_line = f"\nInventory: {_shown_item(inv)}" if inv is not None else ""
 
     moves_line = status_lines(
         game_def, level_def, state,
-        anonymize=anonymize or randomized_symbols,
+        anonymize=anonymize,
         kind_to_label=kind_symbol_overrides if randomized_symbols else kind_to_label,
     )
 
@@ -259,7 +263,9 @@ def build_prompt(
     # ── Last action label ─────────────────────────────────────────────────────
     last_action_shown = ""
     if last_action is not None:
-        if anonymize:
+        if action_shapes is not None:
+            last_action_shown = last_action_label or "?"
+        elif anonymize:
             label = last_action_label or action_forward.get(
                 json.dumps(last_action, sort_keys=True), "?")
             last_action_shown = '{"action": "' + label + '"}'
@@ -376,8 +382,12 @@ def build_prompt(
         "Between updates, use the last observed board and your submitted actions to choose the next action.\n"
         if observation_interval > 1 else ""
     )
-    available_actions = "" if hidden else f"AVAILABLE ACTIONS:\n{actions_desc}\n"
+    available_actions = "" if hidden or action_shapes is not None else f"AVAILABLE ACTIONS:\n{actions_desc}\n"
     total_label = "Actions at last observation" if hidden else "Total actions across all attempts"
+    formats = ""
+    if action_shapes is not None or not anonymize:
+        formats = _action_formats(game_def.actions if action_shapes is None else action_shapes,
+                                  show_available=not hidden and action_shapes is None)
     header = (
         f"{title_line}\n"
         f"Minimize total actions — give up early if stuck rather than wasting moves.\n"
@@ -387,18 +397,18 @@ def build_prompt(
         f"GOAL: {goal_descriptions}\n"
         f"{last_action_section}{image_note}\n"
         f"\n"
-        f"{_action_formats(game_def, anonymize, show_available=not hidden)}"
+        f"{formats}"
         f"{available_actions}"
         f'{{"action": "give_up"}} — reset and start a fresh attempt'
     )
 
     # ── Examples ──────────────────────────────────────────────────────────────
-    n = len(valid_actions)
-    if anonymize:
-        ex1 = '{"action": "a1"}'
-        ex2 = f'{{"action": "a{n}"}}' if n > 1 else ex1
+    if anonymize and action_shapes is None:
+        offered = [action_forward[json.dumps(action, sort_keys=True)] for action in valid_actions]
+        ex1 = json.dumps({"action": offered[0] if offered else "give_up"})
+        ex2 = json.dumps({"action": offered[-1] if offered else "give_up"})
     else:
-        ex1, ex2 = _format_examples(game_def)
+        ex1, ex2 = _format_examples(game_def.actions if action_shapes is None else action_shapes)
 
     tail = _prompt_tail(inference_mode, step_size, max_n, ex1=ex1, ex2=ex2)
     coordinates = f"{_COORDINATES_NOTE}\n" if text_board else ""
@@ -431,18 +441,16 @@ def _randomized_board_guide(game_def, aliases: dict[str, str], *, show_legend: b
     return instructions + guide_text
 
 
-def _action_formats(game_def, anonymize: bool, *, show_available: bool = True) -> str:
+def _action_formats(actions, *, show_available: bool = True) -> str:
     """Every action type the game declares, with its JSON shape.
 
     AVAILABLE ACTIONS lists only what is legal and effectful right now, so an
     action that needs a precondition (e.g. standing next to its target) would
     otherwise be invisible until that moment, and a full-mode plan could never
-    name it. Omitted in anonymous mode, where action names are hidden.
+    name it. In schema mode the caller supplies anonymous action definitions.
     """
-    if anonymize:
-        return ""
     lines = []
-    for action_def in game_def.actions:
+    for action_def in actions:
         parts = [f'"action": {json.dumps(action_def["id"])}']
         for name, param in (action_def.get("params") or {}).items():
             if param.get("values"):
@@ -473,7 +481,7 @@ def _example_action(action_def: dict, last_value: bool = False) -> dict:
     return action
 
 
-def _format_examples(game_def) -> tuple[str, str]:
+def _format_examples(actions) -> tuple[str, str]:
     """Two format examples built from the declared action types only.
 
     They used to be the first and last *currently valid* actions, which made
@@ -483,7 +491,6 @@ def _format_examples(game_def) -> tuple[str, str]:
     value, and the last action type (or the first type with its last value
     when the game declares only one).
     """
-    actions = list(game_def.actions)
     if not actions:
         return '{"action": "..."}', '{"action": "..."}'
     first = _example_action(actions[0])
@@ -549,7 +556,7 @@ def readout_lines(game_def, state, *, anonymize: bool = False) -> list[str]:
                 and isinstance(value, (int, float)) and value == blank):
             shown = "-"
         else:
-            shown = _format_value(value)
+            shown = _format_value(anonymous_value(value) if anonymize else value)
             maximum = state.variables.get(readout.get("maxVariable"))
             if type(value) in (int, float) and type(maximum) in (int, float):
                 shown += f"/{_format_value(maximum)}"
@@ -575,11 +582,9 @@ def status_lines(
     per-actor budgets when that system is enabled for the level, then every
     `ui.readouts` entry the pack declares. No other variable is printed.
     """
-    kind_to_label = kind_to_label or {}
-
     def name_of(kind: str) -> str:
-        if anonymize:
-            return kind_to_label.get(kind, kind)
+        if anonymize or kind_to_label:
+            return (kind_to_label or {}).get(kind, "?")
         return game_def.observation_name(kind)
 
     lines: list[str] = []
