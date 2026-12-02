@@ -25,16 +25,23 @@ class RigidPivotSystem extends GameSystem {
     if (objects == null || actors == null) return false;
     final closed = config['keyGateClosedKind'] as String? ?? 'gate_closed';
     final opened = config['keyGateOpenKind'] as String? ?? 'gate_open';
-    if (!game.entityKinds.containsKey(closed) || !game.entityKinds.containsKey(opened)) return false;
-    final ends = [for (final entry in actors.entries())
-      if ([config['anchorKind'] ?? 'anchor', config['tipKind'] ?? 'tip',
-           config['loadedTipKind'] ?? 'tip_loaded'].contains(entry.value.kind)) entry.key];
+    if (!game.entityKinds.containsKey(closed) ||
+        !game.entityKinds.containsKey(opened)) return false;
+    final ends = [
+      for (final entry in actors.entries())
+        if ([
+          config['anchorKind'] ?? 'anchor',
+          config['tipKind'] ?? 'tip',
+          config['loadedTipKind'] ?? 'tip_loaded'
+        ].contains(entry.value.kind))
+          entry.key
+    ];
     final occupied = ends.toSet();
     if (ends.length == 2) {
       final a = ends[0], b = ends[1];
-      final dx = _sign(b.x-a.x), dy = _sign(b.y-a.y);
-      for (var i=0; i <= (b.x-a.x).abs()+(b.y-a.y).abs(); i++) {
-        occupied.add(Position(a.x+dx*i, a.y+dy*i));
+      final dx = _sign(b.x - a.x), dy = _sign(b.y - a.y);
+      for (var i = 0; i <= (b.x - a.x).abs() + (b.y - a.y).abs(); i++) {
+        occupied.add(Position(a.x + dx * i, a.y + dy * i));
       }
     }
     final planned = <(Position, EntityInstance, String)>[];
@@ -44,13 +51,15 @@ class RigidPivotSystem extends GameSystem {
       for (final raw in link['cells'] as List) {
         final pos = Position.fromJson(raw);
         final gate = objects.getAt(pos);
-        if (gate == null || (gate.kind != closed && gate.kind != opened)) return false;
+        if (gate == null || (gate.kind != closed && gate.kind != opened))
+          return false;
         if (!isOpen && occupied.contains(pos)) return false;
         planned.add((pos, gate, isOpen ? opened : closed));
       }
     }
     for (final (pos, gate, kind) in planned) {
-      if (gate.kind != kind) objects.setAt(pos, EntityInstance(kind, Map.from(gate.params)));
+      if (gate.kind != kind)
+        objects.setAt(pos, EntityInstance(kind, Map.from(gate.params)));
     }
     return true;
   }
@@ -66,16 +75,33 @@ class RigidPivotSystem extends GameSystem {
     final config = game.systemConfig(id, {});
     final variable = config['hazardVariable'];
     final rawTags = config['hazardTags'];
-    if (variable is! String || variable.isEmpty || rawTags is! List || rawTags.isEmpty) return;
+    if (variable is! String ||
+        variable.isEmpty ||
+        rawTags is! List ||
+        rawTags.isEmpty) return;
     final actors = state.board.layers[config['actorLayer'] ?? 'actors'];
     final ground = state.board.layers[config['groundLayer'] ?? 'ground'];
-    final kinds = {config['anchorKind'] ?? 'anchor', config['tipKind'] ?? 'tip',
-      config['loadedTipKind'] ?? 'tip_loaded'};
-    state.variables[variable] = actors == null || ground == null ? 0 : actors.entries().where((entry) {
-      final tile = state.board.getEntity(config['groundLayer'] ?? 'ground', entry.key);
-      return kinds.contains(entry.value.kind) && tile != null &&
-          rawTags.any((tag) => tag is String && game.hasTag(tile.kind, tag));
-    }).length;
+    final rawActorKinds = config['hazardActorKinds'];
+    final kinds = rawActorKinds is List && rawActorKinds.isNotEmpty
+        ? {
+            for (final k in rawActorKinds)
+              if (k is String && k.isNotEmpty) k
+          }
+        : {
+            config['anchorKind'] ?? 'anchor',
+            config['tipKind'] ?? 'tip',
+            config['loadedTipKind'] ?? 'tip_loaded',
+          };
+    state.variables[variable] = actors == null || ground == null
+        ? 0
+        : actors.entries().where((entry) {
+            final tile = state.board
+                .getEntity(config['groundLayer'] ?? 'ground', entry.key);
+            return kinds.contains(entry.value.kind) &&
+                tile != null &&
+                rawTags
+                    .any((tag) => tag is String && game.hasTag(tile.kind, tag));
+          }).length;
   }
 
   @override
@@ -203,7 +229,9 @@ class RigidPivotSystem extends GameSystem {
         }
         obstacleLayer.setAt(tipPos, null);
         actorLayer.setAt(tipPos, EntityInstance(loadedTipKind));
-        return _settleKeyGates(state, game) ? const [] : [GameEvent.actionVetoed()];
+        return _settleKeyGates(state, game)
+            ? const []
+            : [GameEvent.actionVetoed()];
       } else {
         final groundAtTip = groundLayer?.getAt(tipPos);
         if (hasAnyTag(groundAtTip, noAnchorTags)) {
@@ -217,7 +245,9 @@ class RigidPivotSystem extends GameSystem {
         }
         obstacleLayer.setAt(tipPos, EntityInstance(coreKind));
         actorLayer.setAt(tipPos, EntityInstance(tipKind));
-        return _settleKeyGates(state, game) ? const [] : [GameEvent.actionVetoed()];
+        return _settleKeyGates(state, game)
+            ? const []
+            : [GameEvent.actionVetoed()];
       }
     }
 
@@ -225,7 +255,11 @@ class RigidPivotSystem extends GameSystem {
       if (isLoaded) return [GameEvent.actionVetoed()];
       final groundAtTip = groundLayer?.getAt(tipPos);
       if (hasAnyTag(groundAtTip, noAnchorTags)) {
-        return [GameEvent.actionVetoed()];
+        final variable = config['unsafeAnchorVariable'];
+        if (variable is! String || variable.isEmpty) {
+          return [GameEvent.actionVetoed()];
+        }
+        state.variables[variable] = 1;
       }
       actorLayer.setAt(anchorPos, tipEnt);
       actorLayer.setAt(tipPos, anchorEnt);
@@ -243,10 +277,12 @@ class RigidPivotSystem extends GameSystem {
         return [GameEvent.actionVetoed()];
       }
       final curLen = dx.abs() + dy.abs();
-      final newLen = isPad3 ? (curLen == 3 ? 1 : 3) : (curLen == 1 ? extendedLen : 1);
+      final newLen =
+          isPad3 ? (curLen == 3 ? 1 : 3) : (curLen == 1 ? extendedLen : 1);
       final ux = _sign(dx);
       final uy = _sign(dy);
-      final newTip = Position(anchorPos.x + ux * newLen, anchorPos.y + uy * newLen);
+      final newTip =
+          Position(anchorPos.x + ux * newLen, anchorPos.y + uy * newLen);
       if (!state.board.isInBounds(newTip)) {
         return [GameEvent.actionVetoed()];
       }
@@ -281,9 +317,43 @@ class RigidPivotSystem extends GameSystem {
       return [GameEvent.actionVetoed()];
     }
 
+    final events = <GameEvent>[];
     if (obstacleLayer != null) {
+      GameEvent? contactEvent;
+      bool rotatingContact(EntityInstance? entity, Position position,
+          {Position? armFrom, Position? armPivot}) {
+        final variable = config['rotatingContactVariable'];
+        if (entity != null &&
+            (entity.kind == syncArmKind || entity.kind == revArmKind) &&
+            variable is String && variable.isNotEmpty) {
+          state.variables[variable] = 1;
+          contactEvent = GameEvent('rotating_arm_contact', {
+            'position': position,
+            'impactPosition': position,
+            'motions': [
+              if (position == newTip || armFrom != null)
+                {
+                  'layer': actorLayerId,
+                  'from': tipPos,
+                  'to': newTip,
+                  'pivot': anchorPos,
+                },
+              if (armFrom != null)
+                {
+                  'layer': obstacleLayerId,
+                  'from': armFrom,
+                  'to': position,
+                  'pivot': armPivot,
+                },
+            ],
+          });
+          return true;
+        }
+        return false;
+      }
       final obsDest = obstacleLayer.getAt(newTip);
       if (hasAnyTag(obsDest, blockedTags)) {
+        if (rotatingContact(obsDest, newTip)) return [contactEvent!];
         return [GameEvent.actionVetoed()];
       }
       if (isLoaded && obsDest != null && obsDest.kind == coreKind) {
@@ -299,8 +369,16 @@ class RigidPivotSystem extends GameSystem {
         for (var xx = xMin; xx <= xMax; xx++) {
           final p = Position(xx, yy);
           if (p == anchorPos || p == tipPos || p == newTip) continue;
+          final sweepVariable = config['sweepHazardVariable'];
+          final sweepTags = List<String>.from(config['sweepHazardTags'] as List? ?? const []);
+          if (sweepVariable is String && sweepVariable.isNotEmpty &&
+              hasAnyTag(groundLayer?.getAt(p), sweepTags)) {
+            state.variables[sweepVariable] = 1;
+            return const [];
+          }
           final obs = obstacleLayer.getAt(p);
           if (hasAnyTag(obs, blockedTags) || hasAnyTag(obs, pushableTags)) {
+            if (rotatingContact(obs, p)) return [contactEvent!];
             return [GameEvent.actionVetoed()];
           }
         }
@@ -309,8 +387,7 @@ class RigidPivotSystem extends GameSystem {
       // Tangential push if landing on pushable
       if (hasAnyTag(obsDest, pushableTags)) {
         if (isLoaded) return [GameEvent.actionVetoed()];
-        final pushDest =
-            Position(newTip.x - _sign(dx), newTip.y - _sign(dy));
+        final pushDest = Position(newTip.x - _sign(dx), newTip.y - _sign(dy));
         if (!state.board.isInBounds(pushDest) || pushDest == anchorPos) {
           return [GameEvent.actionVetoed()];
         }
@@ -334,7 +411,7 @@ class RigidPivotSystem extends GameSystem {
         }
       }
 
-      List<(Position, Position, EntityInstance)>? planRot(
+      List<(Position, Position, EntityInstance?)>? planRot(
           String postK, String armK, bool cwFlag) {
         final posts = <Position>[];
         final arms = <(Position, EntityInstance)>[];
@@ -345,7 +422,7 @@ class RigidPivotSystem extends GameSystem {
             arms.add((entry.key, entry.value));
           }
         }
-        final moves = <(Position, Position, EntityInstance)>[];
+        final moves = <(Position, Position, EntityInstance?)>[];
         for (final (armPos, armEnt) in arms) {
           Position? postPos;
           for (final pp in posts) {
@@ -361,8 +438,18 @@ class RigidPivotSystem extends GameSystem {
           final sndy = cwFlag ? sdx : -sdx;
           final newArm = Position(postPos.x + sndx, postPos.y + sndy);
           if (!state.board.isInBounds(newArm)) return null;
-          if (newArm == anchorPos || newArm == newTip) return null;
+          if (newArm == anchorPos || newArm == newTip) {
+            if (rotatingContact(armEnt, newArm, armFrom: armPos, armPivot: postPos)) {
+              return [];
+            }
+            return null;
+          }
           final obsArm = obstacleLayer.getAt(newArm);
+          if (config['rotatingArmsConsumePushables'] == true &&
+              hasAnyTag(obsArm, pushableTags)) {
+            moves.add((armPos, newArm, null));
+            continue;
+          }
           if (obsArm != null && obsArm.kind != armK) return null;
           moves.add((armPos, newArm, armEnt));
         }
@@ -374,16 +461,25 @@ class RigidPivotSystem extends GameSystem {
       final revMoves = planRot(revPostKind, revArmKind, !isCw);
       if (revMoves == null) return [GameEvent.actionVetoed()];
 
+      if (contactEvent != null) return [contactEvent!];
+      if (config['rotatingContactVariable'] is String &&
+          state.variables[config['rotatingContactVariable']] == 1) {
+        return const [];
+      }
+
       for (final (oldP, _, _) in [...syncMoves, ...revMoves]) {
         obstacleLayer.setAt(oldP, null);
       }
       for (final (_, newP, ent) in [...syncMoves, ...revMoves]) {
         obstacleLayer.setAt(newP, ent);
+        if (ent == null) {
+          events.add(GameEvent('rotating_arm_crate_impact', {'position': newP}));
+        }
       }
     }
 
     actorLayer.setAt(tipPos, null);
     actorLayer.setAt(newTip, tipEnt);
-    return const [];
+    return events;
   }
 }

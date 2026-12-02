@@ -58,6 +58,28 @@ def _make_game() -> GameDef:
 
 
 class TestRigidPivot(unittest.TestCase):
+    def test_unsafe_anchor_can_lose_instead_of_veto_without_affecting_tip(self):
+        for enabled in (False, True):
+            game = _make_game()
+            if enabled: game.systems[0]['config']['unsafeAnchorVariable'] = 'unstable'
+            level = {'id':'unsafe_anchor','board':{'size':[3,3],'layers':{
+                'ground':{'format':'sparse','entries':[{'position':[1,2],'kind':'chasm'}]},
+                'actors':{'format':'sparse','entries':[{'position':[1,1],'kind':'anchor'},{'position':[2,1],'kind':'tip'}]}}},
+                'state':{'variables':{'unstable':0}},'goals':[],
+                'loseConditions':[{'type':'variable_threshold','config':{'variable':'unstable','target':1,'comparison':'gte'}}]}
+            engine = TurnEngine(game,level)
+            result = engine.execute_turn('pivot_cw')
+            self.assertTrue(result.accepted and not result.is_lost)
+            self.assertEqual(engine.state.variables['unstable'],0)
+            result = engine.execute_turn('swap_ends')
+            self.assertEqual(result.accepted,enabled)
+            self.assertEqual(result.is_lost,enabled)
+            if enabled:
+                self.assertEqual(engine.state.board.get_entity('actors',Pos(1,2)).kind,'anchor')
+                self.assertTrue(engine.undo())
+                self.assertEqual(engine.state.variables['unstable'],0)
+                self.assertFalse(engine.is_lost)
+
     def test_hazard_landing_loses_for_plain_and_loaded_tip(self):
         for kind in ('tip', 'tip_loaded'):
             game = _make_game()
@@ -225,6 +247,84 @@ class TestRigidPivot(unittest.TestCase):
         self.assertTrue(eng.execute_turn("pivot_cw", {}).accepted)
         self.assertEqual(eng.state.board.get_entity("ground", Pos(2, 1)).kind, "bridge")
         self.assertIsNone(eng.state.board.get_entity("objects", Pos(1, 1)))
+
+    def test_hazard_actor_kinds_loaded_tip_only(self) -> None:
+        game = _make_game()
+        game.entity_kinds.update({
+            "core": {"layer": "objects", "tags": []},
+            "tip_loaded": {"layer": "actors", "tags": ["actor"]},
+        })
+        game.actions.append({"id": "grab_drop"})
+        game.systems[0]["config"].update({
+            "hazardTags": ["length_pad"],
+            "hazardVariable": "alarm",
+            "hazardActorKinds": ["tip_loaded"],
+        })
+        lvl = {
+            "id": "alarm_test",
+            "board": {
+                "size": [4, 4],
+                "layers": {
+                    "ground": {"format": "sparse", "entries": [{"position": [2, 1], "kind": "pad"}]},
+                    "objects": {"format": "sparse", "entries": [{"position": [1, 2], "kind": "core"}]},
+                    "actors": {"format": "sparse", "entries": [
+                        {"position": [1, 1], "kind": "anchor"},
+                        {"position": [1, 2], "kind": "tip"},
+                    ]},
+                },
+            },
+            "state": {},
+            "goals": [],
+            "loseConditions": [{"type": "variable_threshold", "config": {"variable": "alarm", "target": 1, "comparison": "gte"}}],
+        }
+        eng = TurnEngine(game, lvl)
+        r1 = eng.execute_turn("pivot_ccw", {})
+        self.assertTrue(r1.accepted and not r1.is_lost)
+        r2 = eng.execute_turn("swap_ends", {})
+        self.assertTrue(r2.accepted and not r2.is_lost)
+        self.assertTrue(eng.execute_turn("swap_ends", {}).accepted)
+        self.assertTrue(eng.execute_turn("pivot_cw", {}).accepted)
+        self.assertTrue(eng.execute_turn("grab_drop", {}).accepted)
+        r_loss = eng.execute_turn("pivot_ccw", {})
+        self.assertTrue(r_loss.accepted and r_loss.is_lost)
+
+        eng_pickup = TurnEngine(game, {
+            "id": "alarm_pickup",
+            "board": {
+                "size": [4, 4],
+                "layers": {
+                    "ground": {"format": "sparse", "entries": [{"position": [2, 1], "kind": "pad"}]},
+                    "objects": {"format": "sparse", "entries": [{"position": [2, 1], "kind": "core"}]},
+                    "actors": {"format": "sparse", "entries": [
+                        {"position": [1, 1], "kind": "anchor"},
+                        {"position": [2, 1], "kind": "tip"},
+                    ]},
+                },
+            },
+            "state": {},
+            "goals": [],
+            "loseConditions": [{"type": "variable_threshold", "config": {"variable": "alarm", "target": 1, "comparison": "gte"}}],
+        })
+        r_pickup = eng_pickup.execute_turn("grab_drop", {})
+        self.assertTrue(r_pickup.accepted and r_pickup.is_lost)
+
+        eng_span = TurnEngine(game, {
+            "id": "alarm_span",
+            "board": {
+                "size": [4, 4],
+                "layers": {
+                    "ground": {"format": "sparse", "entries": [{"position": [1, 1], "kind": "pad"}]},
+                    "actors": {"format": "sparse", "entries": [
+                        {"position": [0, 1], "kind": "anchor"},
+                        {"position": [2, 1], "kind": "tip_loaded"},
+                    ]},
+                },
+            },
+            "state": {},
+            "goals": [],
+            "loseConditions": [{"type": "variable_threshold", "config": {"variable": "alarm", "target": 1, "comparison": "gte"}}],
+        })
+        self.assertEqual(eng_span.state.variables["alarm"], 0)
 
 
 if __name__ == "__main__":

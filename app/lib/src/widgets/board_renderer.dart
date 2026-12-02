@@ -217,12 +217,14 @@ class MovingSprite {
   final double x;
   final double y;
   final double squash;
+  final Position? pivot;
 
   const MovingSprite({
     required this.entity,
     required this.x,
     required this.y,
     this.squash = 1.0,
+    this.pivot,
   });
 }
 
@@ -846,6 +848,33 @@ class BoardRenderer extends StatelessWidget {
     );
   }
 
+  Widget _buildMovingPivotLink(MovingSprite sprite, double cellSize) {
+    final pivot = sprite.pivot!;
+    final dx = sprite.x - pivot.x;
+    final dy = sprite.y - pivot.y;
+    final width = (sqrt(dx * dx + dy * dy) - .4) * cellSize;
+    final height = cellSize * .15;
+    return Positioned(
+      left: (pivot.x + .5 + dx / 2) * cellSize - width / 2,
+      top: (pivot.y + .5 + dy / 2) * cellSize - height / 2,
+      width: width,
+      height: height,
+      child: Transform.rotate(
+        angle: atan2(dy, dx),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFCBD5E1), Color(0xFF64748B), Color(0xFF334155)],
+            ),
+            border: Border.all(color: const Color(0xFF0F172A)),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMovingMultiCellObject(
     MovingMultiCellObject motion,
     double cellSize,
@@ -1085,6 +1114,9 @@ class BoardRenderer extends StatelessWidget {
                       valueListenable: sprites,
                       builder: (context, inFlight, _) => Stack(
                         children: [
+                          for (final s in inFlight)
+                            if (s.pivot != null)
+                              _buildMovingPivotLink(s, cellSize),
                           for (final s in inFlight)
                             _buildMovingSprite(s, cellSize),
                         ],
@@ -2398,7 +2430,25 @@ class _Cell extends StatelessWidget {
     // `connectedHead` kind (the snake's own head) does the same trick in
     // reverse, picking a `_up`/`_down`/`_left`/`_right` variant of the same
     // static head art so it connects flush to the first body segment.
+    String? onTagSprite;
+    if (pos != null && kindDef?.display?['spriteWhenOnTag'] is Map) {
+      final tagMap = kindDef!.display!['spriteWhenOnTag'] as Map;
+      for (final otherLayer in state.board.layers.values) {
+        final other = otherLayer.getAt(pos);
+        if (other == null) continue;
+        for (final entry in tagMap.entries) {
+          if (entry.key is String &&
+              entry.value is String &&
+              game.hasTag(other.kind, entry.key as String)) {
+            onTagSprite = entry.value as String;
+            break;
+          }
+        }
+        if (onTagSprite != null) break;
+      }
+    }
     final spritePath =
+        onTagSprite ??
         (pos != null
             ? connectedBodySpritePath(kindDef, pos, bodyPaths)
             : null) ??

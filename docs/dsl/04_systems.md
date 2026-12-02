@@ -2772,6 +2772,30 @@ after carry/drop. A pickup that would close a gate onto either endpoint or the
 current arm segment is rejected transactionally, spending no move. Pushes cannot
 overwrite an open gate frame. Empty links preserve ordinary pivot behavior.
 
+Optional `rigid_pivot.unsafeAnchorVariable` changes a swap onto `noAnchorTags`
+ground from a veto into an accepted placement that writes `1` to the named
+variable. Pair it with a `variable_threshold` lose condition for terminal
+unsafe anchoring. Ordinary tip contact remains allowed. Omitting the field
+retains transactional rejection; preview and undo retain their normal isolation.
+
+Optional `rigid_pivot.sweepHazardTags` and `sweepHazardVariable` detect tagged
+ground inside a pivot's swept quadrant, excluding the anchor and the old/new
+tip positions. Contact accepts the action and writes `1` to the variable;
+pair it with a `variable_threshold` lose condition. Resting endpoints and
+swaps remain safe. Omit these fields to preserve ordinary pivot behavior.
+
+When `rigid_pivot.rotatingContactVariable` is configured, a pivot that detects
+contact with a linked rotating arm sets the named variable to `1` and emits
+`rotating_arm_contact` with the contact cell as its `position` and
+`impactPosition`. The event's `motions` list describes the swings into
+the collision using `layer`, `from`, `to`, and `pivot` fields. Pair the
+variable with a `variable_threshold` lose condition to make the impact terminal.
+
+Optional `rigid_pivot.rotatingArmsConsumePushables` removes the rotating arm
+and the pushable object when the arm rotates into its cell. The fixed post
+stays in place. The pivot emits `rotating_arm_crate_impact` at the impact cell.
+Contact with an actor endpoint retains its normal behavior.
+
 Optional `rigid_pivot.hazardTags` and `hazardVariable` derive the number of arm
 endpoints resting on ground with any configured tag. Both ordinary and loaded
 tips count. Pair the variable with a `variable_threshold` lose condition to
@@ -2911,4 +2935,3 @@ must receive only observations/actions, without source, solutions or state dumps
 Validate a single observation-dependent strategy across all permitted models;
 separate full-state solutions do not prove player solvability. Include the model
 identity in verifier memoization even when current node values coincide.
-

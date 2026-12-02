@@ -69,8 +69,15 @@ class RigidPivotSystem(GameSystem):
             return
         actors = state.board.layers.get(config.get('actorLayer', 'actors'))
         ground = state.board.layers.get(config.get('groundLayer', 'ground'))
-        kinds = {config.get('anchorKind', 'anchor'), config.get('tipKind', 'tip'),
-                 config.get('loadedTipKind', 'tip_loaded')}
+        raw_actor_kinds = config.get('hazardActorKinds')
+        if isinstance(raw_actor_kinds, list) and raw_actor_kinds:
+            kinds = {k for k in raw_actor_kinds if isinstance(k, str) and k}
+        else:
+            kinds = {
+                config.get('anchorKind', 'anchor'),
+                config.get('tipKind', 'tip'),
+                config.get('loadedTipKind', 'tip_loaded'),
+            }
         state.variables[variable] = sum(
             e.kind in kinds and (tile := ground.get(p)) is not None
             and any(isinstance(tag, str) and game.has_tag(tile.kind, tag) for tag in tags)
@@ -165,7 +172,10 @@ class RigidPivotSystem(GameSystem):
                 return [ev.action_vetoed()]
             ground_at_tip = ground_layer.get(tip_pos) if ground_layer else None
             if _has_any_tag(ground_at_tip, no_anchor_tags):
-                return [ev.action_vetoed()]
+                variable = config.get('unsafeAnchorVariable')
+                if not isinstance(variable, str) or not variable:
+                    return [ev.action_vetoed()]
+                state.variables[variable] = 1
             actor_layer.set(anchor_pos, tip_ent)
             actor_layer.set(tip_pos, anchor_ent)
             return []
@@ -208,9 +218,35 @@ class RigidPivotSystem(GameSystem):
         if not state.board.is_in_bounds(new_tip):
             return [ev.action_vetoed()]
 
+        events = []
         if obstacle_layer is not None:
+            contact_event = None
+
+            def rotating_contact(entity, position, *, arm_from=None, arm_pivot=None):
+                nonlocal contact_event
+                variable = config.get('rotatingContactVariable')
+                if entity is not None and entity.kind in (sync_arm_kind, rev_arm_kind) and isinstance(variable, str) and variable:
+                    state.variables[variable] = 1
+                    motions = []
+                    if position == new_tip or arm_from is not None:
+                        motions.append({"layer": actor_layer_id, "from": tip_pos,
+                                        "to": new_tip, "pivot": anchor_pos})
+                    if arm_from is not None:
+                        motions.append({"layer": obstacle_layer_id, "from": arm_from,
+                                        "to": position, "pivot": arm_pivot})
+                    contact_event = {
+                        "type": "rotating_arm_contact",
+                        "position": position,
+                        "impactPosition": position,
+                        "motions": motions,
+                    }
+                    return True
+                return False
+
             obs_dest = obstacle_layer.get(new_tip)
             if _has_any_tag(obs_dest, blocked_tags):
+                if rotating_contact(obs_dest, new_tip):
+                    return [contact_event]
                 return [ev.action_vetoed()]
             if is_loaded and obs_dest is not None and obs_dest.kind == core_kind:
                 return [ev.action_vetoed()]
@@ -225,8 +261,16 @@ class RigidPivotSystem(GameSystem):
                     p = Pos(xx, yy)
                     if p == anchor_pos or p == tip_pos or p == new_tip:
                         continue
+                    sweep_variable = config.get('sweepHazardVariable')
+                    sweep_tags = config_list(config, 'sweepHazardTags', [])
+                    tile = ground_layer.get(p) if ground_layer else None
+                    if isinstance(sweep_variable, str) and sweep_variable and _has_any_tag(tile, sweep_tags):
+                        state.variables[sweep_variable] = 1
+                        return []
                     obs = obstacle_layer.get(p)
                     if _has_any_tag(obs, blocked_tags) or _has_any_tag(obs, pushable_tags):
+                        if rotating_contact(obs, p):
+                            return [contact_event]
                         return [ev.action_vetoed()]
 
             # Tangential push if landing on pushable
@@ -257,7 +301,7 @@ class RigidPivotSystem(GameSystem):
             def _plan_rot(post_k: str, arm_k: str, cw_flag: bool):
                 posts = [p for p, e in obstacle_layer.entries() if e.kind == post_k]
                 arms = [(p, e) for p, e in obstacle_layer.entries() if e.kind == arm_k]
-                moves: list[tuple[Pos, Pos, Entity]] = []
+                moves: list[tuple[Pos, Pos, Entity | None]] = []
                 for arm_pos, arm_ent in arms:
                     post_pos = next(
                         (pp for pp in posts if abs(arm_pos.x - pp.x) + abs(arm_pos.y - pp.y) == 1),
@@ -271,8 +315,13 @@ class RigidPivotSystem(GameSystem):
                     if not state.board.is_in_bounds(new_arm):
                         return None
                     if new_arm == anchor_pos or new_arm == new_tip:
+                        if rotating_contact(arm_ent, new_arm, arm_from=arm_pos, arm_pivot=post_pos):
+                            return []
                         return None
                     obs_arm = obstacle_layer.get(new_arm)
+                    if config.get('rotatingArmsConsumePushables') is True and _has_any_tag(obs_arm, pushable_tags):
+                        moves.append((arm_pos, new_arm, None))
+                        continue
                     if obs_arm is not None and obs_arm.kind != arm_k:
                         return None
                     moves.append((arm_pos, new_arm, arm_ent))
@@ -285,11 +334,18 @@ class RigidPivotSystem(GameSystem):
             if rev_moves is None:
                 return [ev.action_vetoed()]
 
+            if contact_event is not None:
+                return [contact_event]
+            if config.get('rotatingContactVariable') and state.variables.get(config['rotatingContactVariable']) == 1:
+                return []
+
             for old_p, _, _ in sync_moves + rev_moves:
                 obstacle_layer.set(old_p, None)
             for _, new_p, ent in sync_moves + rev_moves:
                 obstacle_layer.set(new_p, ent)
+                if ent is None:
+                    events.append({"type": "rotating_arm_crate_impact", "position": new_p})
 
         actor_layer.set(tip_pos, None)
         actor_layer.set(new_tip, tip_ent)
-        return []
+        return events

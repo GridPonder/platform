@@ -21,6 +21,8 @@ GameDefinition _makeGame({List<int>? keyGate}) {
       'tip_loaded': {'layer': 'actors', 'tags': ['actor'], 'symbol': 'L'},
       'gate_closed': {'layer': 'objects', 'tags': ['solid'], 'symbol': 'D'},
       'gate_open': {'layer': 'objects', 'tags': [], 'symbol': 'd'},
+      'sync_post': {'layer': 'objects', 'tags': ['solid'], 'symbol': 'P'},
+      'sync_arm': {'layer': 'objects', 'tags': ['solid'], 'symbol': 'R'},
     },
     'actions': [
       {'id': 'pivot_cw', 'label': 'CW'},
@@ -57,6 +59,143 @@ GameDefinition _makeGame({List<int>? keyGate}) {
 }
 
 void main() {
+  test('a rotating arm can consume a pushable when enabled', () {
+    const crate = Position(1, 2);
+    const arm = Position(2, 1);
+    const post = Position(1, 1);
+    for (final enabled in [false, true]) {
+      final game = _makeGame();
+      game.systems.first.config['rotatingArmsConsumePushables'] = enabled;
+      final level = LevelDefinition.fromJson({
+        'id': 'rotating_arm_pushable',
+        'board': {
+          'size': [5, 4],
+          'layers': {
+            'objects': {
+              'format': 'sparse',
+              'entries': [
+                {'position': [1, 1], 'kind': 'sync_post'},
+                {'position': [2, 1], 'kind': 'sync_arm'},
+                {'position': [1, 2], 'kind': 'crate'},
+              ],
+            },
+            'actors': {
+              'format': 'sparse',
+              'entries': [
+                {'position': [3, 1], 'kind': 'anchor'},
+                {'position': [4, 1], 'kind': 'tip'},
+              ],
+            },
+          },
+        },
+        'goals': [],
+      }, game.layers);
+      final engine = TurnEngine(game, level);
+      final result = engine.executeTurn(const GameAction('pivot_cw'));
+
+      expect(result.accepted, enabled);
+      expect(result.isLost, isFalse);
+      expect(engine.state.board.getEntity('objects', crate)?.kind,
+          enabled ? isNull : 'crate');
+      expect(engine.state.board.getEntity('objects', arm)?.kind,
+          enabled ? isNull : 'sync_arm');
+      expect(engine.state.board.getEntity('objects', post)?.kind, 'sync_post');
+      expect(
+        result.events
+            .where((event) => event.type == 'rotating_arm_crate_impact')
+            .map((event) => event.position),
+        enabled ? [crate] : isEmpty,
+      );
+      if (enabled) {
+        expect(engine.undo(), isTrue);
+        expect(engine.state.board.getEntity('objects', crate)?.kind, 'crate');
+        expect(engine.state.board.getEntity('objects', arm)?.kind, 'sync_arm');
+      }
+    }
+  });
+
+  test('fatal contact reports the foot cell and the swing into it', () {
+    final game = _makeGame();
+    game.systems.first.config['rotatingContactVariable'] = 'contact';
+    final level = LevelDefinition.fromJson({
+      'id': 'rotating_arm_contact',
+      'board': {
+        'size': [4, 4],
+        'layers': {
+          'objects': {
+            'format': 'sparse',
+            'entries': [
+              {'position': [1, 0], 'kind': 'sync_post'},
+              {'position': [2, 0], 'kind': 'sync_arm'},
+            ],
+          },
+          'actors': {
+            'format': 'sparse',
+            'entries': [
+              {'position': [1, 1], 'kind': 'anchor'},
+              {'position': [2, 1], 'kind': 'tip'},
+            ],
+          },
+        },
+      },
+      'goals': [],
+      'loseConditions': [
+        {
+          'type': 'variable_threshold',
+          'config': {'variable': 'contact', 'target': 1, 'comparison': 'gte'},
+        },
+      ],
+    }, game.layers);
+
+    final result = TurnEngine(game, level)
+        .executeTurn(const GameAction('pivot_cw'));
+
+    expect(result.accepted, isTrue);
+    expect(result.isLost, isTrue);
+    final impact = result.events.singleWhere(
+      (event) => event.type == 'rotating_arm_contact',
+    );
+    expect(impact.position, const Position(1, 1));
+    expect(impact['impactPosition'], const Position(1, 1));
+    final motions = impact['motions'] as List;
+    expect(motions.singleWhere((motion) => motion['layer'] == 'objects'), {
+      'layer': 'objects',
+      'from': const Position(2, 0),
+      'to': const Position(1, 1),
+      'pivot': const Position(1, 0),
+    });
+  });
+
+  test('unsafe anchoring optionally accepts a losing swap while ordinary tip contact stays safe', () {
+    for (final enabled in [false,true]) {
+      final game = _makeGame();
+      if (enabled) game.systems.first.config['unsafeAnchorVariable']='unstable';
+      final level = LevelDefinition.fromJson({
+        'id':'unsafe_anchor','board':{'size':[3,3],'layers':{
+          'ground':{'format':'sparse','entries':[{'position':[1,2],'kind':'chasm'}]},
+          'actors':{'format':'sparse','entries':[{'position':[1,1],'kind':'anchor'},{'position':[2,1],'kind':'tip'}]}}},
+        'state':{'variables':{'unstable':0}},'goals':[],
+        'loseConditions':[{'type':'variable_threshold','config':{'variable':'unstable','target':1,'comparison':'gte'}}],
+      },game.layers);
+      final engine = TurnEngine(game,level);
+      final turn = engine.executeTurn(const GameAction('pivot_cw'));
+      expect(turn.accepted && !turn.isLost,isTrue);
+      expect(engine.state.variables['unstable'],0);
+      final preview = engine.previewTurn(const GameAction('swap_ends'));
+      expect(preview.accepted,enabled);
+      expect(preview.isLost,enabled);
+      expect(engine.state.variables['unstable'],0);
+      final result = engine.executeTurn(const GameAction('swap_ends'));
+      expect(result.accepted,enabled);
+      expect(result.isLost,enabled);
+      if (enabled) {
+        expect(engine.state.board.getEntity('actors',const Position(1,2))?.kind,'anchor');
+        expect(engine.undo(),isTrue);
+        expect(engine.state.variables['unstable'],0);
+        expect(engine.isLost,isFalse);
+      }
+    }
+  });
   TurnEngine contactEngine({bool enabled = true, bool loaded = false,
       List<int> anchor = const [1,1], List<int> tip = const [2,1],
       List<Map<String,dynamic>> ground = const [{'position':[1,2],'kind':'chasm'}]}) {
@@ -220,5 +359,84 @@ void main() {
     expect(eng.executeTurn(const GameAction('pivot_cw')).accepted, isTrue);
     expect(eng.state.board.getEntity('ground', const Position(2, 1))?.kind, 'bridge');
     expect(eng.state.board.getEntity('objects', const Position(1, 1)), isNull);
+  });
+
+  test('hazardActorKinds restricts hazard loss to loaded tip including pickup and spanning', () {
+    final game = _makeGame();
+    game.systems.first.config.addAll({
+      'hazardTags': ['length_pad'],
+      'hazardVariable': 'alarm',
+      'hazardActorKinds': ['tip_loaded'],
+    });
+    // 1. Safe contact without key (tip and anchor), then loss when loaded tip lands.
+    final lvl = LevelDefinition.fromJson({
+      'id': 'alarm_test',
+      'board': {
+        'size': [4, 4],
+        'layers': {
+          'ground': {'format': 'sparse', 'entries': [{'position': [2, 1], 'kind': 'pad'}]},
+          'objects': {'format': 'sparse', 'entries': [{'position': [1, 2], 'kind': 'core'}]},
+          'actors': {'format': 'sparse', 'entries': [
+            {'position': [1, 1], 'kind': 'anchor'},
+            {'position': [1, 2], 'kind': 'tip'},
+          ]},
+        },
+      },
+      'state': <String, dynamic>{},
+      'goals': [],
+      'loseConditions': [{'type': 'variable_threshold', 'config': {'variable': 'alarm', 'target': 1, 'comparison': 'gte'}}],
+    }, game.layers);
+    final eng = TurnEngine(game, lvl);
+    // Empty tip lands on (2,1) -> safe; swap anchor onto (2,1) -> safe.
+    final r1 = eng.executeTurn(const GameAction('pivot_ccw'));
+    expect(r1.accepted && !r1.isLost, isTrue);
+    final r2 = eng.executeTurn(const GameAction('swap_ends'));
+    expect(r2.accepted && !r2.isLost, isTrue);
+    // Swap back, pivot back to (1,2), pick up key, pivot CCW onto (2,1) while carrying -> accepted + immediate loss.
+    expect(eng.executeTurn(const GameAction('swap_ends')).accepted, isTrue);
+    expect(eng.executeTurn(const GameAction('pivot_cw')).accepted, isTrue);
+    expect(eng.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    final rLoss = eng.executeTurn(const GameAction('pivot_ccw'));
+    expect(rLoss.accepted && rLoss.isLost, isTrue);
+
+    // 2. Pickup while standing on hazard tile triggers immediate loss.
+    final engPickup = TurnEngine(game, LevelDefinition.fromJson({
+      'id': 'alarm_pickup',
+      'board': {
+        'size': [4, 4],
+        'layers': {
+          'ground': {'format': 'sparse', 'entries': [{'position': [2, 1], 'kind': 'pad'}]},
+          'objects': {'format': 'sparse', 'entries': [{'position': [2, 1], 'kind': 'core'}]},
+          'actors': {'format': 'sparse', 'entries': [
+            {'position': [1, 1], 'kind': 'anchor'},
+            {'position': [2, 1], 'kind': 'tip'},
+          ]},
+        },
+      },
+      'state': <String, dynamic>{},
+      'goals': [],
+      'loseConditions': [{'type': 'variable_threshold', 'config': {'variable': 'alarm', 'target': 1, 'comparison': 'gte'}}],
+    }, game.layers));
+    final rPickup = engPickup.executeTurn(const GameAction('grab_drop'));
+    expect(rPickup.accepted && rPickup.isLost, isTrue);
+
+    // 3. Arm spanning over hazard tile while carrying stays safe.
+    final engSpan = TurnEngine(game, LevelDefinition.fromJson({
+      'id': 'alarm_span',
+      'board': {
+        'size': [4, 4],
+        'layers': {
+          'ground': {'format': 'sparse', 'entries': [{'position': [1, 1], 'kind': 'pad'}]},
+          'actors': {'format': 'sparse', 'entries': [
+            {'position': [0, 1], 'kind': 'anchor'},
+            {'position': [2, 1], 'kind': 'tip_loaded'},
+          ]},
+        },
+      },
+      'state': <String, dynamic>{},
+      'goals': [],
+      'loseConditions': [{'type': 'variable_threshold', 'config': {'variable': 'alarm', 'target': 1, 'comparison': 'gte'}}],
+    }, game.layers));
+    expect(engSpan.state.variables['alarm'], 0);
   });
 }
