@@ -24,7 +24,7 @@ class ControlsWidget extends StatefulWidget {
   final GameDefinition game;
   final List<HintStatus> hintStatuses;
   /// If non-null, only these action IDs are currently applicable.
-  /// Others are rendered grayed out (but still tappable — engine rejects them).
+  /// Others are rendered grayed out; parameterless commands are disabled.
   final Set<String>? availableActionIds;
   /// Entity kinds currently present anywhere on the board. An action whose
   /// `entityKind` requirement (see [ActionDef]) isn't met by this set is
@@ -243,6 +243,11 @@ class _ControlsWidgetState extends State<ControlsWidget> {
 
       final icon = switch (actionDef.id) {
         'rotate' => Icons.rotate_right,
+        'pivot_cw' => Icons.rotate_right,
+        'pivot_ccw' => Icons.rotate_left,
+        'swap_ends' => Icons.swap_horiz,
+        'toggle_length' => Icons.open_in_full,
+        'grab_drop' => Icons.pan_tool_alt_outlined,
         'flip' => Icons.flip,
         'clone' => Icons.blur_on,
         'drop_rock' => Icons.download,
@@ -256,6 +261,11 @@ class _ControlsWidgetState extends State<ControlsWidget> {
       };
       final label = actionDef.label ?? switch (actionDef.id) {
         'rotate' => 'Rotate',
+        'pivot_cw' => 'Pivot ↻',
+        'pivot_ccw' => 'Pivot ↺',
+        'swap_ends' => 'Swap Ends',
+        'toggle_length' => 'Length',
+        'grab_drop' => 'Grab / Drop',
         'flip' => 'Flip',
         'clone' => 'Clone',
         'drop_rock' => 'Drop',
@@ -271,7 +281,10 @@ class _ControlsWidgetState extends State<ControlsWidget> {
         icon: icon,
         image: widget.actionSprites?[actionDef.id],
         label: label,
-        onTap: () => widget.onAction(GameAction(actionDef.id, {})),
+        onTap: widget.availableActionIds == null ||
+                widget.availableActionIds!.contains(actionDef.id)
+            ? () => widget.onAction(GameAction(actionDef.id, {}))
+            : null,
       );
     }
     return const SizedBox.shrink();

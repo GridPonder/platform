@@ -2761,6 +2761,46 @@ lights, edge connections, undo and stage allowances retain their existing rules.
 | Routed Motion | `routed_motion` | `npc_resolution` | (automatic once per accepted turn) |
 | Turn Cycle | `turn_cycle` | `action_resolution` + `npc_resolution` | configured accepted actions |
 | Fill Spill | `fill_spill` | `action_resolution` (gates) + `npc_resolution` (settle) | `move` into a gate or running siphon; water settles every turn and at load |
+| Rigid Pivot | `rigid_pivot` | `action_resolution` | `pivot_cw`, `pivot_ccw`, `swap_ends`, `toggle_length` |
+
+Optional `rigid_pivot.keyGateLinks` is a list of `{socket: [x,y], cells: [[x,y], ...]}`
+bindings. A configured `coreKind` entity resting on the socket opens every linked
+cell; taking it closes them. `keyGateClosedKind` and `keyGateOpenKind` name the
+solid and passable entity variants. Linked cells must contain one of these kinds.
+Their other instance parameters are preserved. Gate state settles at load and
+after carry/drop. A pickup that would close a gate onto either endpoint or the
+current arm segment is rejected transactionally, spending no move. Pushes cannot
+overwrite an open gate frame. Empty links preserve ordinary pivot behavior.
+
+Optional `rigid_pivot.unsafeAnchorVariable` changes a swap onto `noAnchorTags`
+ground from a veto into an accepted placement that writes `1` to the named
+variable. Pair it with a `variable_threshold` lose condition for terminal
+unsafe anchoring. Ordinary tip contact remains allowed. Omitting the field
+retains transactional rejection; preview and undo retain their normal isolation.
+
+Optional `rigid_pivot.sweepHazardTags` and `sweepHazardVariable` detect tagged
+ground inside a pivot's swept quadrant, excluding the anchor and the old/new
+tip positions. Contact accepts the action and writes `1` to the variable;
+pair it with a `variable_threshold` lose condition. Resting endpoints and
+swaps remain safe. Omit these fields to preserve ordinary pivot behavior.
+
+When `rigid_pivot.rotatingContactVariable` is configured, a pivot that detects
+contact with a linked rotating arm sets the named variable to `1` and emits
+`rotating_arm_contact` with the contact cell as its `position` and
+`impactPosition`. The event's `motions` list describes the swings into
+the collision using `layer`, `from`, `to`, and `pivot` fields. Pair the
+variable with a `variable_threshold` lose condition to make the impact terminal.
+
+Optional `rigid_pivot.rotatingArmsConsumePushables` removes the rotating arm
+and the pushable object when the arm rotates into its cell. The fixed post
+stays in place. The pivot emits `rotating_arm_crate_impact` at the impact cell.
+Contact with an actor endpoint retains its normal behavior.
+
+Optional `rigid_pivot.hazardTags` and `hazardVariable` derive the number of arm
+endpoints resting on ground with any configured tag. Both ordinary and loaded
+tips count. Pair the variable with a `variable_threshold` lose condition to
+make contact terminal. Only settled endpoints count; spanning or sweeping over
+tagged ground does not. Omitting either field preserves existing behavior.
 
 **Demoted to rule recipes** (see [05_rules.md §9](05_rules.md)): single-slot inventory, consumable interactions, liquid transitions. These use the standard event–condition–effect primitives and no longer require dedicated engine systems.
 
