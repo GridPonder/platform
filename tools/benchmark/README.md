@@ -80,16 +80,25 @@ python3.11 tools/benchmark/check_prompt_parity.py --packs-dir packs \
 
 ### Play an anonymous level in the terminal
 
-From the repository root, start a public level with Python 3.11 or later.
+From the repository root, open the game and level menu with Python 3.11 or later.
 The playtest uses the anonymous benchmark runner and needs no model or API key.
+
+```bash
+python3.11 tools/benchmark/play_anonymous.py
+```
+
+Choose a game and level by number, or press Enter at the level menu to start
+the first level. After playing, the tool returns to the game menu. Use
+`--packs-dir /path/to/packs` to browse a different directory on your computer.
+
+To launch a specific level directly, pass the game and level IDs.
 
 ```bash
 python3.11 tools/benchmark/play_anonymous.py carrot_quest fw_001
 ```
 
 Enter an action label from the list. Use `d` to see the full model prompt,
-`give_up` to restart within the action budget, or `q` to quit. Pass
-`--packs-dir /path/to/packs` to play from a different pack directory.
+`give_up` to restart within the action budget, or `q` to leave the level.
 
 ## Model connectors
 

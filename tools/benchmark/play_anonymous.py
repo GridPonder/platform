@@ -62,18 +62,11 @@ def read_action(prompt):
             print("Enter an action label, d for details, give_up to restart, or q to quit.")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pack", help="Game pack ID")
-    parser.add_argument("level", help="Level ID")
-    parser.add_argument("--packs-dir", type=Path, default=PACKS_DIR,
-                        help="Directory containing game packs (default: repository packs)")
-    args = parser.parse_args()
-
+def play_level(packs_dir: Path, pack: str, level: str) -> int:
     command = [
         sys.executable, str(SCRIPT_DIR / "runner.py"),
-        "--packs-dir", str(args.packs_dir),
-        "--pack", args.pack, "--level", args.level, "--mode", "single", "--anon",
+        "--packs-dir", str(packs_dir),
+        "--pack", pack, "--level", level, "--mode", "single", "--anon",
         "--attempt-multiplier", "2", "--total-multiplier", "3",
     ]
     print("Enter an action label. Use d for details, give_up to restart, or q to quit.")
@@ -109,6 +102,84 @@ def main():
         finally:
             runner.stdin.close()
     return 0
+
+
+def discover_games(packs_dir: Path) -> list[tuple[str, str, list[str]]]:
+    games = []
+    root = packs_dir.resolve()
+    for game_file in sorted(root.glob("*/game.json")):
+        pack_dir = game_file.parent
+        manifest_file = pack_dir / "manifest.json"
+        if not all(path.resolve().is_relative_to(root) for path in (game_file, manifest_file)):
+            continue
+        if not manifest_file.is_file():
+            continue
+        try:
+            game = json.loads(game_file.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        levels = []
+        for entry in game.get("levelSequence") or []:
+            if entry.get("type") == "level" and entry.get("ref"):
+                levels.append(entry["ref"])
+        if levels:
+            games.append((pack_dir.name, manifest.get("title") or pack_dir.name, levels))
+    return games
+
+
+def choose(options: list[str], prompt: str, *, default: int | None = None) -> int | None:
+    for index, option in enumerate(options, start=1):
+        print(f"  {index:2}. {option}")
+    while True:
+        choice = input(prompt).strip().lower()
+        if choice in ("q", "quit"):
+            return None
+        if not choice and default is not None:
+            return default
+        try:
+            index = int(choice) - 1
+        except ValueError:
+            index = -1
+        if 0 <= index < len(options):
+            return index
+        print(f"Enter a number from 1 to {len(options)}, or q.")
+
+
+def play_menu(packs_dir: Path) -> int:
+    games = discover_games(packs_dir)
+    if not games:
+        print(f"No games with levels found in {packs_dir}.", file=sys.stderr)
+        return 1
+    game_names = [title for _, title, _ in games]
+    while True:
+        print("\nAnonymous Playtest")
+        selected = choose(game_names, "\nGame number (q to quit) > ")
+        if selected is None:
+            return 0
+        pack, title, levels = games[selected]
+        print(f"\n{title}")
+        level = choose(levels, "\nLevel number (Enter for the first level, q to go back) > ", default=0)
+        if level is not None:
+            play_level(packs_dir, pack, levels[level])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pack", nargs="?", help="Game pack ID")
+    parser.add_argument("level", nargs="?", help="Level ID")
+    parser.add_argument("--packs-dir", type=Path, default=PACKS_DIR,
+                        help="Directory containing game packs (default: repository packs)")
+    args = parser.parse_args()
+    if (args.pack is None) != (args.level is None):
+        parser.error("Provide both a pack and a level, or omit both to open the menu.")
+    if args.pack is not None:
+        return play_level(args.packs_dir, args.pack, args.level)
+    try:
+        return play_menu(args.packs_dir)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 0
 
 
 if __name__ == "__main__":
