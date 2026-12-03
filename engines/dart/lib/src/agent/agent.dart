@@ -75,6 +75,9 @@ class AgentObservation {
   /// The action that was executed to reach the current state (null on first turn).
   final GameAction? lastAction;
 
+  /// The rejected action that ended the previous batch, if any.
+  final GameAction? rejectedAction;
+
   /// Text render of the board state before [lastAction] was applied (null on first turn).
   final String? previousBoardText;
 
@@ -95,6 +98,7 @@ class AgentObservation {
     this.attemptNumber = 1,
     this.totalActionsAllAttempts = 0,
     this.lastAction,
+    this.rejectedAction,
     this.previousBoardText,
     this.previousInventory,
     this.previousStatus,
@@ -107,6 +111,7 @@ class AgentObservation {
     int attemptNumber = 1,
     int totalActionsAllAttempts = 0,
     GameAction? lastAction,
+    GameAction? rejectedAction,
     String? previousBoardText,
     String? previousInventory,
     String? previousStatus,
@@ -123,6 +128,7 @@ class AgentObservation {
       attemptNumber: attemptNumber,
       totalActionsAllAttempts: totalActionsAllAttempts,
       lastAction: lastAction,
+      rejectedAction: rejectedAction,
       previousBoardText: previousBoardText,
       previousInventory: previousInventory,
       previousStatus: previousStatus,
@@ -147,19 +153,40 @@ class AgentObservation {
     LevelState state, {
     TurnEngine? engine,
   }) {
-    // Collect entity kinds currently present on the board for action filtering.
-    final presentKinds = <String>{};
-    for (final layer in state.board.layers.values) {
-      for (final entry in layer.entries()) {
-        presentKinds.add(entry.value.kind);
-      }
-    }
+    final actions = actionSpace(game, state, presentKinds: _presentKinds(state));
+    if (engine == null) return actions;
+    final beforeKey = stateKey(engine.state, game);
+    // Asked once per state: whether a turn that only advances the counter
+    // still changes what the board will do next.
+    final beatMatters = engine.turnCountMatters();
+    return actions
+        .where((a) => _isEffectful(engine, game, a, beforeKey, beatMatters))
+        .toList();
+  }
 
+  static Set<String> _presentKinds(LevelState state) => {
+    for (final layer in state.board.layers.values)
+      for (final entry in layer.entries()) entry.value.kind,
+  };
+
+  static bool _kindAvailable(ActionDef action, Set<String> presentKinds) =>
+      action.entityKind == null || action.entityKind!.any(presentKinds.contains);
+
+  /// Recheck a stable concrete label against the state at its execution turn.
+  static bool concreteMoveAvailable(TurnEngine engine, GameAction action) {
+    final game = engine.game;
+    final definition = game.actions.where((a) => a.id == action.actionId).firstOrNull;
+    return definition != null && _kindAvailable(definition, _presentKinds(engine.state)) &&
+        _isEffectful(engine, game, action, stateKey(engine.state, game), engine.turnCountMatters());
+  }
+
+  /// All concrete actions on this board, including those unlocked later.
+  static List<GameAction> actionSpace(GameDefinition game, LevelState state,
+      {Set<String>? presentKinds}) {
     final actions = <GameAction>[];
     for (final actionDef in game.actions) {
       // Skip actions whose required entity kind(s) are all absent from the board.
-      if (actionDef.entityKind != null &&
-          !actionDef.entityKind!.any(presentKinds.contains)) {
+      if (presentKinds != null && !_kindAvailable(actionDef, presentKinds)) {
         continue;
       }
       if (actionDef.params.isEmpty) {
@@ -174,14 +201,7 @@ class AgentObservation {
         );
       }
     }
-    if (engine == null) return actions;
-    final beforeKey = stateKey(engine.state, game);
-    // Asked once per state: whether a turn that only advances the counter
-    // still changes what the board will do next.
-    final beatMatters = engine.turnCountMatters();
-    return actions
-        .where((a) => _isEffectful(engine, game, a, beforeKey, beatMatters))
-        .toList();
+    return actions;
   }
 
   static void _enumerate(
@@ -391,6 +411,13 @@ class AgentStepActed extends AgentStepEvent {
   });
 }
 
+/// An action was rejected and the rest of the batch was discarded.
+class AgentStepRejected extends AgentStepEvent {
+  final AgentActResult result;
+  final String detail;
+  AgentStepRejected(this.result, this.detail);
+}
+
 /// The agent has updated its persistent memory for this level.
 class AgentStepMemoryUpdated extends AgentStepEvent {
   final String memory;
@@ -446,6 +473,7 @@ class AgentRunner {
     int attemptNumber = 1;
     int previousAttemptsActions = 0; // sum of actionCounts of completed attempts
     GameAction? lastAction;
+    GameAction? rejectedAction;
     String? previousBoardText;
     String? previousInventory;
     String? previousStatus;
@@ -457,6 +485,7 @@ class AgentRunner {
         engine.reset();
         attemptNumber++;
         lastAction = null;
+        rejectedAction = null;
         previousBoardText = null;
         previousInventory = null;
         previousStatus = null;
@@ -473,6 +502,7 @@ class AgentRunner {
         totalActionsAllAttempts:
             previousAttemptsActions + engine.state.actionCount,
         lastAction: lastAction,
+        rejectedAction: rejectedAction,
         previousBoardText: previousBoardText,
         previousInventory: previousInventory,
         previousStatus: previousStatus,
@@ -522,6 +552,7 @@ class AgentRunner {
           engine.reset();
           attemptNumber++;
           lastAction = null;
+          rejectedAction = null;
           previousBoardText = null;
           previousInventory = null;
           previousStatus = null;
@@ -531,17 +562,29 @@ class AgentRunner {
           break;
         }
 
-        if (action.actionId == unrecognisedAction.actionId) {
-          totalSteps++;
+        final unrecognised = action.actionId == unrecognisedAction.actionId;
+        var accepted = false;
+        if (!unrecognised &&
+            (!anonymize || AgentObservation.concreteMoveAvailable(engine, action))) {
+          try {
+            accepted = engine.executeTurn(action).accepted;
+          } catch (_) {
+            // Treat a failed execution like an engine rejection.
+          }
+        }
+        if (!accepted) {
+          if (anonymize) {
+            rejectedAction = action;
+            totalSteps++;
+            yield AgentStepRejected(result, unrecognised
+                ? 'No valid action was returned.'
+                : 'The action is not available in the current state.');
+            break;
+          }
+          if (unrecognised) totalSteps++;
           continue;
         }
-
-        try {
-          engine.executeTurn(action);
-        } catch (_) {
-          // Engine rejected the action — skip and continue batch.
-          continue;
-        }
+        rejectedAction = null;
         lastAppliedAction = action;
         totalSteps++;
 

@@ -138,13 +138,15 @@ class Runner:
             self.proc.kill()
 
 
-def _anon_label(valid_actions: list[dict], action: dict) -> str | None:
-    real = [a for a in valid_actions if a.get("action") != "give_up"]
-    ordered = sorted(real, key=lambda a: json.dumps(a, sort_keys=True))
-    want = json.dumps(action, sort_keys=True)
-    for i, a in enumerate(ordered):
-        if json.dumps(a, sort_keys=True) == want:
-            return f"a{i + 1}"
+def _anon_label(state: dict, action: dict) -> str | None:
+    # Match the advertised labels to the runner's ordered list of legal
+    # actions. This works for both historical and stable-label prompts.
+    real = [a for a in state["valid_actions"] if a.get("action") != "give_up"]
+    line = state["prompt"].split("\nAVAILABLE ACTIONS:\n", 1)[1].split("\n", 1)[0]
+    offered = json.loads("[" + line + "]")
+    for candidate, label in zip(real, offered, strict=True):
+        if candidate == action:
+            return label["action"]
     return None
 
 
@@ -159,7 +161,7 @@ def _submission(item, last_state: dict, anon: bool, gold: list[dict]):
     # unknown label (a schema rejection) when the action is not offered.
     if not anon:
         return value
-    label = _anon_label(last_state.get("valid_actions") or [], value)
+    label = _anon_label(last_state, value)
     return {"action": label or "a999"}
 
 
@@ -177,7 +179,7 @@ def drive(cmd: list[str], items: list[tuple[str, object]], anon: bool,
             if last.get("event") != "state":
                 break
             if (stop_on_unoffered and anon and item[0] == "act"
-                    and _anon_label(last.get("valid_actions") or [], item[1]) is None):
+                    and _anon_label(last, item[1]) is None):
                 steps.append([{"event": "GOLD_ACTION_NOT_OFFERED", "action": item[1]}])
                 break
             runner.send(_submission(item, last, anon, []))

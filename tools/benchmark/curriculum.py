@@ -15,7 +15,11 @@ from instructions import InstructionPayload, sha256_json, sha256_text
 
 
 NOTEBOOK_MAX_CHARS = 2_000
-REFLECTION_MAX_TOKENS = 512
+REFLECTION_MAX_TOKENS = 4_096
+TRACE_MAX_CHARS = 6_000
+# Bump when the reflection prompt or its handling changes. Sessions record it
+# and refuse to resume under a different protocol.
+REFLECTION_PROTOCOL = "reflection-v2"
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
@@ -43,9 +47,18 @@ class ReflectionResult:
     cost_usd: float | None
     cost_source: str
     response_digest: str
+    # Model calls used: 1, or 2 when an over-long note was sent back once.
+    calls: int = 1
+    # Length of the model's final note before any cut.
+    chars_written: int | None = None
+    # True when the note was still too long and was cut at a sentence end.
+    truncated: bool = False
 
     def public_metadata(self) -> dict[str, Any]:
         return {
+            "calls": self.calls,
+            "chars_written": self.chars_written,
+            "truncated": self.truncated,
             "latency_ms": self.latency_ms,
             "input_tokens": self.input_tokens,
             "reasoning_tokens": self.reasoning_tokens,
@@ -76,6 +89,7 @@ def empty_session_state(
         "pack_id": pack_id,
         "configuration_id": configuration_id,
         "instruction_policy": instruction_policy,
+        "reflection_protocol": REFLECTION_PROTOCOL,
         "expected_episode_ids": expected_episode_ids,
         "cursor": 0,
         "completed_episode_ids": [],
@@ -101,6 +115,7 @@ def load_session_state(
         "pack_id",
         "configuration_id",
         "instruction_policy",
+        "reflection_protocol",
         "expected_episode_ids",
     ]
     mismatches = [
@@ -186,6 +201,108 @@ def tactical_memory_updates(result: dict[str, Any]) -> list[str]:
     return updates[-8:]
 
 
+def _action_text(action: dict[str, Any]) -> str:
+    """`{"action": "move", "direction": "up"}` -> `move up`."""
+    name = str(action.get("action"))
+    params = {k: v for k, v in action.items() if k != "action"}
+    if not params:
+        return name
+    if len(params) == 1:
+        value = next(iter(params.values()))
+        return f"{name} {json.dumps(value) if not isinstance(value, str) else value}"
+    return name + " " + " ".join(
+        f"{k}={json.dumps(v) if not isinstance(v, str) else v}"
+        for k, v in params.items()
+    )
+
+
+def _render_attempt(attempt: int, steps: list[dict[str, Any]]) -> list[str]:
+    """One header line plus one line per run of identical accepted actions."""
+    ending = "still open"
+    for entry in steps:
+        if entry.get("result") == "reset":
+            ending = {
+                "lost": "lost",
+                "limit": "ended at the move limit",
+                "voluntary": "given up",
+            }.get(str(entry.get("reason")), str(entry.get("reason")))
+        elif entry.get("result") == "end":
+            ending = str(entry.get("outcome"))
+            if entry.get("reason"):
+                ending += f" ({entry['reason']})"
+    lines = [f"Attempt {attempt} ({ending}):"]
+    for entry in steps:
+        result = entry.get("result")
+        if result in ("reset", "end"):
+            continue
+        text = _action_text(entry.get("action") or {})
+        if result == "accepted":
+            last = lines[-1]
+            match = re.fullmatch(r"- (.*?)(?: x(\d+))?", last)
+            if len(lines) > 1 and match and match.group(1) == text:
+                count = int(match.group(2) or 1) + 1
+                lines[-1] = f"- {text} x{count}"
+                continue
+            lines.append(f"- {text}")
+        elif result == "rejected":
+            lines.append(f"- {text} -> REJECTED ({entry.get('detail')})")
+        elif result == "lost":
+            lines.append(f"- {text} -> LOST ({entry.get('detail')})")
+        elif result == "won":
+            lines.append(f"- {text} -> WON")
+        elif result == "give_up":
+            lines.append("- give_up")
+    return lines
+
+
+def render_trace(
+    trace: list[dict[str, Any]] | None,
+    max_chars: int = TRACE_MAX_CHARS,
+) -> str:
+    """Compact play record for reflection, at most `max_chars`.
+
+    Whole attempts are kept newest first. If even the newest attempt does not
+    fit, its latest lines are kept. Any omission is stated.
+    """
+    if trace is None:
+        return "(no play record available)"
+    if not trace:
+        return "(no actions were taken)"
+    attempts: dict[int, list[dict[str, Any]]] = {}
+    for entry in trace:
+        attempts.setdefault(int(entry.get("attempt") or 1), []).append(entry)
+    blocks = [
+        "\n".join(_render_attempt(number, steps))
+        for number, steps in sorted(attempts.items())
+    ]
+    kept: list[str] = []
+    used = 0
+    for block in reversed(blocks):
+        cost = len(block) + (1 if kept else 0)
+        if used + cost > max_chars:
+            break
+        kept.insert(0, block)
+        used += cost
+    omitted = len(blocks) - len(kept)
+    if not kept:
+        lines = blocks[-1].split("\n")
+        header, body = lines[0], lines[1:]
+        note = "  (earlier steps of this attempt omitted)"
+        budget = max_chars - len(header) - len(note) - 2
+        tail: list[str] = []
+        for line in reversed(body):
+            if len(line) + 1 > budget:
+                break
+            tail.insert(0, line)
+            budget -= len(line) + 1
+        kept = ["\n".join([header, note, *tail])]
+        omitted = len(blocks) - 1
+    text = "\n".join(kept)
+    if omitted:
+        text = f"({omitted} earlier attempt(s) omitted)\n" + text
+    return text
+
+
 def build_reflection_prompt(
     *,
     instruction: InstructionPayload,
@@ -195,12 +312,14 @@ def build_reflection_prompt(
     memories = tactical_memory_updates(gameplay_result)
     memory_text = "\n".join(f"- {item}" for item in memories) or "- none"
     outcome = "solved" if gameplay_result.get("success") else "not solved"
+    play_record = render_trace(gameplay_result.get("trace"))
     return f"""You maintain a compact notebook of reusable rules for one grid game.
 
 Update the notebook using only evidence from the completed level. Keep mechanics,
 invariants, reusable strategies, and explicitly uncertain hypotheses. Remove exact
 coordinates, completed layouts, level-specific move sequences, and stale claims.
-Do not claim an uncertain rule as fact. Return JSON only:
+Do not claim an uncertain rule as fact. The notebook must be at most
+{NOTEBOOK_MAX_CHARS:,} characters. Return JSON only:
 {{"notebook": "..."}}
 
 GAME: {instruction.game_title}
@@ -219,7 +338,32 @@ PREVIOUS NOTEBOOK:
 
 TACTICAL MEMORY WRITTEN DURING PLAY:
 {memory_text}
+
+WHAT HAPPENED IN THIS LEVEL (your actions in order; "xN" = repeated N times):
+{play_record}
 """
+
+
+def build_rewrite_prompt(notebook: str) -> str:
+    return f"""Your notebook is {len(notebook):,} characters long. The limit is
+{NOTEBOOK_MAX_CHARS:,} characters. Rewrite it to fit, keeping the most useful
+rules and strategies. Return JSON only:
+{{"notebook": "..."}}
+
+NOTEBOOK:
+{notebook}
+"""
+
+
+def cut_at_sentence(text: str, max_chars: int = NOTEBOOK_MAX_CHARS) -> str:
+    """Cut to at most `max_chars`, ending at the last sentence or line end."""
+    if len(text) <= max_chars:
+        return text
+    head = text[:max_chars]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)|\n", head)]
+    if ends:
+        return head[: ends[-1]].rstrip()
+    return head.rstrip()
 
 
 def _first_json_object(text: str) -> dict[str, Any] | None:
@@ -258,29 +402,19 @@ def normalize_notebook(response_text: str) -> str:
     parsed = _first_json_object(response_text)
     if parsed is None or not isinstance(parsed.get("notebook"), str):
         raise ValueError("Reflection response did not contain a notebook string")
-    notebook = parsed["notebook"].strip()
-    if len(notebook) > NOTEBOOK_MAX_CHARS:
-        notebook = notebook[:NOTEBOOK_MAX_CHARS].rstrip()
-    return notebook
+    return parsed["notebook"].strip()
 
 
-def reflect_notebook(
+def _call_reflection(
+    prompt: str,
     *,
-    instruction: InstructionPayload,
-    notebook_before: str,
-    gameplay_result: dict[str, Any],
     model: dict[str, Any],
     variant: dict[str, Any],
     timeout_s: float | None,
-) -> ReflectionResult:
+) -> tuple[str, float, int, int, int, float | None, str]:
     connector_model = model.get("model") or model.get("litellm_model")
     if not connector_model:
         raise ValueError("Reflection model has no connector identifier")
-    prompt = build_reflection_prompt(
-        instruction=instruction,
-        notebook_before=notebook_before,
-        gameplay_result=gameplay_result,
-    )
     started = time.monotonic()
     (
         response_text,
@@ -298,28 +432,69 @@ def reflect_notebook(
         request_timeout=timeout_s,
         connector=str(model.get("connector", "litellm")),
     )
-    measured_ms = (time.monotonic() - started) * 1000
-    latency_ms = latency_ms or measured_ms
+    latency_ms = latency_ms or (time.monotonic() - started) * 1000
     cost_source = "connector"
     if cost_usd is None:
-        cost_usd = estimate_cost(
-            input_tokens,
-            output_tokens,
-            model.get("pricing"),
-        )
+        cost_usd = estimate_cost(input_tokens, output_tokens, model.get("pricing"))
         cost_source = (
             "configured_estimate" if cost_usd is not None else "unavailable"
         )
-    notebook = normalize_notebook(response_text)
+    return (
+        response_text, latency_ms, input_tokens, reasoning_tokens,
+        output_tokens, cost_usd, cost_source,
+    )
+
+
+def reflect_notebook(
+    *,
+    instruction: InstructionPayload,
+    notebook_before: str,
+    gameplay_result: dict[str, Any],
+    model: dict[str, Any],
+    variant: dict[str, Any],
+    timeout_s: float | None,
+) -> ReflectionResult:
+    """Ask for an updated notebook; send an over-long one back once.
+
+    If the rewrite is still too long or unreadable, the longer note is cut at
+    its last sentence end and flagged `truncated`.
+    """
+    prompt = build_reflection_prompt(
+        instruction=instruction,
+        notebook_before=notebook_before,
+        gameplay_result=gameplay_result,
+    )
+    first = _call_reflection(prompt, model=model, variant=variant, timeout_s=timeout_s)
+    notebook = normalize_notebook(first[0])
+    calls = [first]
+    if len(notebook) > NOTEBOOK_MAX_CHARS:
+        second = _call_reflection(
+            build_rewrite_prompt(notebook),
+            model=model, variant=variant, timeout_s=timeout_s,
+        )
+        calls.append(second)
+        try:
+            notebook = normalize_notebook(second[0])
+        except ValueError:
+            pass
+    chars_written = len(notebook)
+    truncated = chars_written > NOTEBOOK_MAX_CHARS
+    if truncated:
+        notebook = cut_at_sentence(notebook)
+    costs = [call[5] for call in calls]
+    sources = {call[6] for call in calls}
     return ReflectionResult(
         notebook=notebook,
-        latency_ms=latency_ms,
-        input_tokens=input_tokens,
-        reasoning_tokens=reasoning_tokens,
-        output_tokens=output_tokens,
-        cost_usd=cost_usd,
-        cost_source=cost_source,
-        response_digest=sha256_text(response_text),
+        latency_ms=sum(call[1] for call in calls),
+        input_tokens=sum(call[2] for call in calls),
+        reasoning_tokens=sum(call[3] for call in calls),
+        output_tokens=sum(call[4] for call in calls),
+        cost_usd=None if any(c is None for c in costs) else sum(costs),
+        cost_source=sources.pop() if len(sources) == 1 else "mixed",
+        response_digest=sha256_text("\n".join(call[0] for call in calls)),
+        calls=len(calls),
+        chars_written=chars_written,
+        truncated=truncated,
     )
 
 

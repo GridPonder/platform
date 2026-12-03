@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import unittest
+import json
+from engines.python.anon import field_alias, anonymous_value
 
 from engines.python._game_def import GameDef
 from engines.python._models import Board, GameState
@@ -40,18 +42,20 @@ def target_text(rank=2, *, symbol_param=False, anon=False, override=False,
 class TargetParameterVisibilityTests(unittest.TestCase):
     def test_non_symbol_parameters_distinguish_targets(self):
         for anon in (False, True):
+            key = field_alias("rank") if anon else "rank"
             a, b = target_text(2, anon=anon), target_text(9, anon=anon)
             self.assertNotEqual(a, b)
-            self.assertIn('"rank": 2', a)
-            self.assertIn('"rank": 9', b)
+            self.assertIn(f'"{key}": 2', a)
+            self.assertIn(f'"{key}": 9', b)
 
     def test_multi_character_values_do_not_collapse_to_n(self):
         for anon in (False, True):
+            key = field_alias("rank") if anon else "rank"
             a = target_text(12, symbol_param=True, anon=anon)
             b = target_text(19, symbol_param=True, anon=anon)
             self.assertNotEqual(a, b)
-            self.assertIn('"rank": 12', a)
-            self.assertIn('"rank": 19', b)
+            self.assertIn(f'"{key}": 12', a)
+            self.assertIn(f'"{key}": 19', b)
 
     def test_all_required_parameters_preserve_full_json_values(self):
         text = target_text(extra={"mode": "two words", "active": False,
@@ -62,9 +66,11 @@ class TargetParameterVisibilityTests(unittest.TestCase):
 
     def test_single_unicode_code_point_remains_a_target_symbol(self):
         for anon in (False, True):
+            key = field_alias("rank") if anon else "rank"
             text = target_text("🔷", symbol_param=True, anon=anon)
             self.assertIn("🔷", text.splitlines())
-            self.assertIn('"rank": "\\ud83d\\udd37"', text)
+            value = anonymous_value("🔷") if anon else "🔷"
+            self.assertIn(f'"{key}": {json.dumps(value)}', text)
 
     def test_overrides_keep_required_values(self):
         text = target_text(12, override=True)
@@ -73,16 +79,18 @@ class TargetParameterVisibilityTests(unittest.TestCase):
 
     def test_every_layer_at_a_coordinate_has_its_own_values(self):
         for anon in (False, True):
+            key = field_alias("rank") if anon else "rank"
             text = target_text(2, lower={"rank": 9}, anon=anon)
-            self.assertIn('"rank": 2', text)
-            self.assertIn('"rank": 9', text)
+            self.assertIn(f'"{key}": 2', text)
+            self.assertIn(f'"{key}": 9', text)
             if anon:
                 self.assertNotIn("objects", text)
                 self.assertNotIn("actors", text)
                 self.assertIn("layer 1", text)
                 self.assertIn("layer 2", text)
-                self.assertIn('Target parameters: (0,0) layer 1 B {"rank": 9}; '
-                              '(0,0) layer 2 A {"rank": 2}', text)
+                self.assertNotIn('rank', text)
+                self.assertIn(f'Target parameters: (0,0) layer 1 B {{"{key}": 9}}; '
+                              f'(0,0) layer 2 A {{"{key}": 2}}', text)
             else:
                 self.assertIn("objects", text)
                 self.assertIn("actors", text)

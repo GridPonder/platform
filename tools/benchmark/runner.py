@@ -27,19 +27,19 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from engines.python.loader import load_pack
-from engines.python._turn_engine import TurnEngine
+from engines.python._turn_engine import TurnEngine, TurnResult
 from engines.python.text_renderer import render as render_board
 from engines.python.observation import build_prompt, readout_lines, status_fingerprint
 from engines.python.goal_renderer import describe_loss, render_goals
 from engines.python.anon import (
     build_anon_action_shapes,
     build_anon_kind_to_label,
-    build_anon_reverse_map,
+    stable_action_labels,
     build_random_board_symbols,
     resolve_anon_action,
 )
 from engines.python.opaque import OpaqueLabelError, OpaqueLabels
-from engines.python.action_enum import enumerate_actions
+from engines.python.action_enum import concrete_move_available, enumerate_actions
 from engines.python.gold_path import benchmark_budget_length, gold_path_length
 
 # Image renderer is only imported on demand (Pillow may not be installed
@@ -232,6 +232,9 @@ def main() -> None:
              "actions without their outcomes.",
     )
     parser.add_argument("--anon", action="store_true", default=False)
+    labels = parser.add_mutually_exclusive_group()
+    labels.add_argument("--anon-stable-labels", action="store_true", help="Explicit default for --anon")
+    labels.add_argument("--anon-action-schema", action="store_true", help="Use anonymous action parameters")
     parser.add_argument("--board-legend", choices=["normal", "shown", "hidden"], default="normal")
     parser.add_argument("--legend-seed", type=int, default=0)
     parser.add_argument("--legend-quiz", action="store_true")
@@ -271,6 +274,14 @@ def main() -> None:
         help="Refuse give_up (schema rejection, no cost) until K moves were "
              "made in the current attempt, and drop the prompt's 'give up "
              "early if stuck' advice. 0 (default) keeps the historical prompt.",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        default=False,
+        help="Also emit one 'trace' event per executed step (action, "
+             "rejection, loss, reset, give_up, end of run), as the agent saw "
+             "it. Off by default; other events are unchanged.",
     )
     parser.add_argument(
         "--observation",
@@ -315,6 +326,8 @@ def main() -> None:
     randomized_symbols = board_legend != "normal"
     if args.legend_quiz and not randomized_symbols:
         parser.error("--legend-quiz requires a shown or hidden board legend")
+    if (args.anon_stable_labels or args.anon_action_schema) and (not anon or args.observation == "harness"):
+        parser.error("anonymous prompt label options require --anon and --observation full")
     if randomized_symbols and (anon or no_rules or args.input != "text" or args.observation == "harness"):
         parser.error("randomized board symbols require rules-given text paper observations")
     if no_rules and (anon or args.observation == "harness"):
@@ -419,14 +432,9 @@ def main() -> None:
     rejected_schema = 0
     rejected_illegal = 0
 
-    # Harness runs anonymise the action *schema* once, up front. The per-state
-    # build_anon_reverse_map labels used by the prompt benchmark cannot serve
-    # here: they enumerate the currently legal moves, and harness mode exists
-    # to withhold that list.
-    harness_anon = anon and observation_mode == "harness"
-    anon_action_table: dict[str, dict] = {}
-    if harness_anon:
-        _anon_shapes, anon_action_table = build_anon_action_shapes(game_def)
+    schema_anon = anon and (observation_mode == "harness" or args.anon_action_schema)
+    action_shapes, anon_action_table = build_anon_action_shapes(game_def) if schema_anon else (None, {})
+    action_labels = stable_action_labels(game_def, engine.state) if anon and not schema_anon else None
 
     # Repeated-state tracking, scoped per attempt (cycles within an attempt
     # signal "model is stuck looping"). The initial state of each attempt
@@ -435,13 +443,11 @@ def main() -> None:
     repeated_state_count = 0
 
     last_action: dict | None = None
-    # The label the agent submitted for last_action (anonymous runs): labels
-    # are renumbered every turn, so the new state's labels cannot name it.
+    # Echo the submitted representation, including schema arguments if present.
     last_action_label: str | None = None
     prev_board_text: str | None = None
     prev_inventory: str | None = None
     prev_status: str | None = None
-    current_anon_map: dict[str, dict] = {}
     # How the previous attempt ended, shown once on the next attempt's first
     # prompt; and the most recent submission when it was rejected.
     previous_attempt: str | None = None
@@ -450,11 +456,42 @@ def main() -> None:
     submission_outcomes: list[str] = []
     observed_state = engine.state
     observed_total = 0
+    trace_on: bool = bool(args.trace)
+    trace_step = 0
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
+    def trace_mark(entry: dict) -> None:
+        """Emit one trace entry (only under --trace). Entries describe what
+        the agent saw: submitted actions and the prompt's rejection text."""
+        if trace_on:
+            _out({"event": "trace", "attempt": attempt_number, **entry})
+
+    def trace_action(action_input: dict, result: str,
+                     detail: str | None = None) -> None:
+        nonlocal trace_step
+        if not trace_on:
+            return
+        trace_step += 1
+        entry: dict = {
+            "step": trace_step,
+            "action": {k: v for k, v in action_input.items() if k != "memory"},
+            "result": result,
+        }
+        if detail is not None:
+            entry["detail"] = detail
+        trace_mark(entry)
+
+    def trace_accepted(action_input: dict, result) -> None:
+        if engine.is_won:
+            trace_action(action_input, "won")
+        elif engine.is_lost:
+            trace_action(action_input, "lost", engine_loss_reason(result))
+        else:
+            trace_action(action_input, "accepted")
+
     def emit_state() -> None:
-        nonlocal current_anon_map, previous_attempt, observed_state, observed_total
+        nonlocal previous_attempt, observed_state, observed_total
         total_now = total_game_actions + give_up_count
         observation_actions = tuple(submitted_actions)
         observation_outcomes: tuple[str, ...] = ()
@@ -469,9 +506,7 @@ def main() -> None:
             observed_total = total_now
         prompt_state = observed_state if hidden else engine.state
 
-        if anon:
-            current_anon_map = build_anon_reverse_map(valid_actions)
-        elif opaque:
+        if opaque:
             valid_actions = opaque.alias_actions(valid_actions)
 
         if observation_mode == "harness":
@@ -479,8 +514,8 @@ def main() -> None:
             # The inventory holds a kind id. Emitting it raw would print
             # "torch" next to a board legend that calls the same kind "H",
             # handing an anonymous run the very name it is meant to hide.
-            if inv is not None and kind_symbol_overrides:
-                inv = kind_symbol_overrides.get(inv, inv)
+            if inv is not None and anon:
+                inv = kind_symbol_overrides.get(inv, "?")
             event = {
                 "event": "state",
                 "board_text": render_board(
@@ -541,6 +576,7 @@ def main() -> None:
             rejection_detail=last_rejected[1] if last_rejected else None,
             image_marks=image_marks,
             last_action_label=last_action_label if anon else None,
+            action_shapes=action_shapes, action_labels=action_labels,
             observation_interval=observation_interval,
             observation_actions=observation_actions,
             observation_outcomes=observation_outcomes,
@@ -604,6 +640,7 @@ def main() -> None:
     def do_reset(reason: str, loss_reason: str | None = None) -> None:
         nonlocal attempt_number, last_action, prev_board_text, prev_inventory, prev_status, seen_states
         nonlocal previous_attempt, last_rejected, last_action_label, memory
+        trace_mark({"result": "reset", "reason": reason})
         engine.reset()
         submitted_actions.clear()
         submission_outcomes.clear()
@@ -657,9 +694,11 @@ def main() -> None:
         return result
 
     def won_event() -> dict:
+        trace_mark({"result": "end", "outcome": "won"})
         return _terminal("won")
 
     def lost_event(loss_reason: str) -> dict:
+        trace_mark({"result": "end", "outcome": "lost", "reason": loss_reason})
         return {**_terminal("lost"), "loss_reason": loss_reason}
 
     def engine_loss_reason(result) -> str:
@@ -706,6 +745,7 @@ def main() -> None:
         prev_board_text = None
         prev_inventory = None
         prev_status = None
+        trace_action(action_input, "rejected", last_rejected[1])
         _out({
             "event": "rejected",
             "action": action_input,
@@ -743,12 +783,14 @@ def main() -> None:
         submitted_id = action_input.get("action")
         if not isinstance(submitted_id, str):
             return None, f'"action" must be a string, got {submitted_id!r}', None
-        if harness_anon:
+        if schema_anon:
             real = resolve_anon_action(anon_action_table, action_input)
             if real is None:
                 return None, f"unknown anonymous action or parameter: {action_input!r}", None
-        elif anon:
-            real = current_anon_map.get(submitted_id)
+        elif action_labels is not None:
+            if action_input.keys() != {"action"}:
+                return None, "concrete action labels take no parameters", None
+            real = action_labels.get(submitted_id)
             if real is None:
                 return None, f"unknown action label {submitted_id!r}", None
         elif opaque:
@@ -766,7 +808,7 @@ def main() -> None:
         params = {k: v for k, v in real.items() if k != "action"}
         err = _validate_params(game_def, real["action"], params)
         if err is not None:
-            return None, err, None
+            return None, ("invalid anonymous action parameters" if anon else err), None
         return real, None, params
 
     def gate(action_input: dict) -> str | None:
@@ -784,6 +826,11 @@ def main() -> None:
                     f"{min_moves_give_up} moves in this attempt "
                     f"(made so far: {engine.state.action_count})")
         return None
+
+    def apply_action(real, params):
+        if action_labels is not None and not concrete_move_available(game_def, engine, real):
+            return TurnResult(accepted=False, events=[], is_won=False, is_lost=False)
+        return engine.execute_turn(real["action"], params)
 
     # ── Initial state ─────────────────────────────────────────────────────────
     emit_state()
@@ -821,6 +868,7 @@ def main() -> None:
 
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
+                trace_action(inp, "give_up")
                 if single_attempt or (args.give_up_uses_attempt and attempt_number >= max_attempts):
                     _out(lost_event(_REASON_GIVE_UP))
                     break
@@ -856,7 +904,7 @@ def main() -> None:
                 emit_state()
                 continue
 
-            result = engine.execute_turn(real["action"], game_params)
+            result = apply_action(real, game_params)
 
             if not result.accepted:
                 reject(inp, "illegal", *illegal_details(real, inp, result))
@@ -870,11 +918,13 @@ def main() -> None:
                 submission_outcomes.append("accepted")
             consecutive_schema = consecutive_illegal = 0
             last_action = real
-            last_action_label = action_id
+            last_action_label = (json.dumps({k: v for k, v in inp.items() if k != "memory"}, sort_keys=True)
+                                 if schema_anon else action_id)
             last_rejected = None
             total_game_actions += 1
             total_now = total_game_actions + give_up_count
             record_state()
+            trace_accepted(inp, result)
 
             if engine.is_won:
                 _out(won_event())
@@ -922,6 +972,7 @@ def main() -> None:
 
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
+                trace_action(action_input, "give_up")
                 if (mode == "full" or single_attempt
                     or (args.give_up_uses_attempt and attempt_number >= max_attempts)):
                     _out(lost_event(_REASON_GIVE_UP))
@@ -954,7 +1005,7 @@ def main() -> None:
                     outer_break = True
                 break
 
-            result = engine.execute_turn(real["action"], game_params)
+            result = apply_action(real, game_params)
 
             if not result.accepted:
                 reject(action_input, "illegal", *illegal_details(real, action_input, result))
@@ -965,11 +1016,13 @@ def main() -> None:
 
             consecutive_schema = consecutive_illegal = 0
             last_action = real
-            last_action_label = action_id
+            last_action_label = (json.dumps({k: v for k, v in action_input.items() if k != "memory"}, sort_keys=True)
+                                 if schema_anon else action_id)
             last_rejected = None
             total_game_actions += 1
             total_now = total_game_actions + give_up_count
             record_state()
+            trace_accepted(action_input, result)
 
             if engine.is_won:
                 _out(won_event())

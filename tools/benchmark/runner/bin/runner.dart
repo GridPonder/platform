@@ -75,6 +75,8 @@ Future<void> main(List<String> arguments) async {
     ..addFlag('anon',
         help: 'Anonymise entity kinds and action IDs in the prompt',
         defaultsTo: false)
+    ..addFlag('anon-action-schema', negatable: false, help: 'List anonymous action parameters')
+    ..addFlag('anon-stable-labels', negatable: false, help: 'Explicit default for --anon')
     ..addOption('observation',
         help: "Observation payload: 'full' (prompt + valid_actions) or "
             "'harness' (board-only, no legal-move list)",
@@ -108,6 +110,13 @@ Future<void> main(List<String> arguments) async {
   final maxN = maxNStr != null ? int.parse(maxNStr) : null;
   final anon = args['anon'] as bool;
   final observationMode = args['observation'] as String;
+  final schemaPrompt = args['anon-action-schema'] == true;
+  final stablePrompt = args['anon-stable-labels'] == true;
+  if ((schemaPrompt || stablePrompt) &&
+      (!anon || observationMode == 'harness' || schemaPrompt && stablePrompt)) {
+    _die('Choose one anonymous label option with --anon and --observation full');
+    return;
+  }
   var inputMode = args['input'] as String;
   // Anon mode would defeat itself with a sprite-rendered board: force text.
   if (anon) inputMode = 'text';
@@ -188,23 +197,27 @@ Future<void> main(List<String> arguments) async {
   int rejectedIllegal = 0;
 
   // Harness runs anonymise the action *schema* once, up front.
-  final harnessAnon = anon && observationMode == 'harness';
+  final schemaAnon = anon && (schemaPrompt || observationMode == 'harness');
   final anonActionTable =
-      harnessAnon ? _buildAnonActionTable(gameDef) : <String, _AnonAction>{};
+      schemaAnon ? _buildAnonActionTable(gameDef) : <String, _AnonAction>{};
+
+  final actionShapes = schemaPrompt
+      ? [for (final entry in anonActionTable.entries) entry.value.shape(entry.key)]
+      : null;
 
   // Repeated-state tracking, scoped per attempt.
   var seenStates = <String>{AgentObservation.stateKey(engine.state, gameDef)};
   int repeatedStateCount = 0;
 
   GameAction? lastAction;
-  // The label the agent submitted for lastAction (anonymous runs): labels are
-  // renumbered every turn, so the new state's labels cannot name it.
+  // Echo the submitted label in the next observation.
   String? lastActionLabel;
   String? prevBoardText;
   String? prevInventory;
   String? prevStatus;
-  // Anon mode: label (a1, a2, …) → real action, rebuilt on every emitState().
-  Map<String, GameAction> currentAnonMap = {};
+  final actionLabels = anon && !schemaAnon
+      ? buildAnonReverseMap(AgentObservation.actionSpace(gameDef, engine.state))
+      : null;
   // How the previous attempt ended, shown once on the next attempt's first
   // prompt; and the most recent submission when it was rejected.
   String? previousAttempt;
@@ -234,13 +247,11 @@ Future<void> main(List<String> arguments) async {
       engine: engine,
     );
 
-    if (anon) currentAnonMap = buildAnonReverseMap(obs.validActions);
-
     if (observationMode == 'harness') {
       var inv = currentInventory();
       // The inventory holds a kind id; an anonymous run sees its alias.
       if (inv != null && kindSymbolOverrides != null) {
-        inv = kindSymbolOverrides[inv] ?? inv;
+        inv = kindSymbolOverrides[inv] ?? '?';
       }
       out({
         'event': 'state',
@@ -267,6 +278,8 @@ Future<void> main(List<String> arguments) async {
       previousAttempt: previousAttempt,
       rejectedAction: lastRejected?.$1,
       rejectionDetail: lastRejected?.$2,
+      actionLabels: actionLabels,
+      actionShapes: actionShapes,
       lastActionLabel: anon ? lastActionLabel : null,
     );
     previousAttempt = null;
@@ -406,7 +419,7 @@ Future<void> main(List<String> arguments) async {
       return (null, '"action" must be a string, got ${pyRepr(submittedId)}');
     }
     final GameAction real;
-    if (harnessAnon) {
+    if (schemaAnon) {
       final resolved = _resolveAnonAction(anonActionTable, actionInput);
       if (resolved == null) {
         return (
@@ -416,7 +429,8 @@ Future<void> main(List<String> arguments) async {
       }
       real = resolved;
     } else if (anon) {
-      final mapped = currentAnonMap[submittedId];
+      if (actionInput.length != 1) return (null, 'concrete action labels take no parameters');
+      final mapped = actionLabels![submittedId];
       if (mapped == null) {
         return (null, 'unknown action label ${pyRepr(submittedId)}');
       }
@@ -428,8 +442,15 @@ Future<void> main(List<String> arguments) async {
       real = GameAction(submittedId, params);
     }
     final err = _validateParams(gameDef, real.actionId, real.params);
-    if (err != null) return (null, err);
+    if (err != null) return (null, anon ? 'invalid anonymous action parameters' : err);
     return (real, null);
+  }
+
+  TurnResult applyAction(GameAction action) {
+    if (actionLabels != null && !AgentObservation.concreteMoveAvailable(engine, action)) {
+      return TurnResult.rejected(engine.state);
+    }
+    return engine.executeTurn(action);
   }
 
   // ── Initial state ─────────────────────────────────────────────────────────
@@ -492,7 +513,7 @@ Future<void> main(List<String> arguments) async {
         continue;
       }
 
-      final result = engine.executeTurn(real!);
+      final result = applyAction(real!);
 
       if (!result.accepted) {
         final (detail, promptDetail) = illegalDetails(real, input, result);
@@ -507,7 +528,9 @@ Future<void> main(List<String> arguments) async {
 
       consecutiveSchema = consecutiveIllegal = 0;
       lastAction = real;
-      lastActionLabel = actionId as String;
+      lastActionLabel = schemaPrompt
+          ? pyJsonDumps(Map<String, dynamic>.from(input)..remove('memory'))
+          : actionId as String;
       lastRejected = null;
       totalGameActions++;
       final totalNow = totalGameActions + giveUpCount;
@@ -591,7 +614,7 @@ Future<void> main(List<String> arguments) async {
         break;
       }
 
-      final result = engine.executeTurn(real!);
+      final result = applyAction(real!);
 
       if (!result.accepted) {
         final (detail, promptDetail) =
@@ -606,7 +629,9 @@ Future<void> main(List<String> arguments) async {
 
       consecutiveSchema = consecutiveIllegal = 0;
       lastAction = real;
-      lastActionLabel = actionId as String;
+      lastActionLabel = schemaPrompt
+          ? pyJsonDumps(Map<String, dynamic>.from(actionInput)..remove('memory'))
+          : actionId as String;
       lastRejected = null;
       totalGameActions++;
       final totalNow = totalGameActions + giveUpCount;
@@ -730,13 +755,19 @@ int? _levelActionCap(LevelDefinition level) {
 class _AnonParam {
   final String name;
   final Map<String, dynamic>? values; // alias → real value, null = free
-  _AnonParam(this.name, this.values);
+  final String type;
+  _AnonParam(this.name, this.type, this.values);
 }
 
 class _AnonAction {
   final String action;
   final Map<String, _AnonParam> params; // param alias → param
   _AnonAction(this.action, this.params);
+
+  ActionDef shape(String alias) => ActionDef(id: alias, params: {
+    for (final entry in params.entries)
+      entry.key: ActionParamDef(type: entry.value.type, values: entry.value.values?.keys.toList()),
+  });
 }
 
 /// Mirror of `build_anon_action_shapes` (table half) in engines/python/anon.py:
@@ -759,7 +790,7 @@ Map<String, _AnonAction> _buildAnonActionTable(GameDefinition game) {
           for (int v = 0; v < sorted.length; v++) 'v${v + 1}': sorted[v],
         };
       }
-      params['p${p + 1}'] = _AnonParam(names[p], aliases);
+      params['p${p + 1}'] = _AnonParam(names[p], action.params[names[p]]!.type, aliases);
     }
     table['a${a + 1}'] = _AnonAction(action.id, params);
   }
@@ -770,7 +801,7 @@ Map<String, _AnonAction> _buildAnonActionTable(GameDefinition game) {
 GameAction? _resolveAnonAction(
     Map<String, _AnonAction> table, Map<String, dynamic> submitted) {
   final entry = table[submitted['action']];
-  if (entry == null) return null;
+  if (entry == null || submitted.length != entry.params.length + 1) return null;
   final params = <String, dynamic>{};
   for (final e in submitted.entries) {
     if (e.key == 'action') continue;

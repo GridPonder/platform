@@ -11,29 +11,42 @@ def enumerate_actions(game_def, state, engine=None) -> list[dict[str, Any]]:
     When ``engine`` is supplied, syntactic candidates are transactionally
     probed and vetoed/no-effect actions are removed.
     """
-    present_kinds: set[str] = set()
-    for layer in state.board.layers.values():
-        for _pos, entity in layer.entries():
-            present_kinds.add(entity.kind)
+    actions = enumerate_action_space(game_def, state, present_kinds=_present_kinds(state))
+    if engine is None:
+        return actions
+    matters = getattr(engine, "turn_count_matters", None)
+    beat_matters = bool(matters()) if callable(matters) else False
+    return [action for action in actions if _is_effectful(engine, action, beat_matters)]
 
+
+def _present_kinds(state) -> set[str]:
+    return {entity.kind for layer in state.board.layers.values() for _, entity in layer.entries()}
+
+
+def _kind_available(action_def, present_kinds: set[str]) -> bool:
+    required = action_def.get("entityKind")
+    return required is None or not present_kinds.isdisjoint(required)
+
+
+def concrete_move_available(game_def, engine, action: dict) -> bool:
+    """Check one catalogued move on the live board, including midway through a batch."""
+    definition = next(spec for spec in game_def.actions if spec["id"] == action["action"])
+    return (_kind_available(definition, _present_kinds(engine.state))
+            and _is_effectful(engine, action, engine.turn_count_matters()))
+
+
+def enumerate_action_space(game_def, state, *, present_kinds: set[str] | None = None) -> list[dict]:
+    """Expand declared actions over the board dimensions, optionally filtering by present kinds."""
     actions: list[dict[str, Any]] = []
     for action_def in game_def.actions:
-        entity_kind = action_def.get("entityKind")
-        if entity_kind is not None and not present_kinds.intersection(entity_kind):
+        if present_kinds is not None and not _kind_available(action_def, present_kinds):
             continue
         params_def: dict = action_def.get("params", {})
         if not params_def:
             actions.append({"action": action_def["id"]})
         else:
             _enumerate(action_def["id"], list(params_def.items()), {}, actions, state)
-    if engine is None:
-        return actions
-    # Asked once per state: whether a turn that only advances the counter
-    # still changes what the board will do next.
-    matters = getattr(engine, "turn_count_matters", None)
-    beat_matters = bool(matters()) if callable(matters) else False
-    return [action for action in actions
-            if _is_effectful(engine, action, beat_matters)]
+    return actions
 
 
 def _enumerate(

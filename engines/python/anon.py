@@ -1,7 +1,9 @@
 """Anonymous-mode helpers — Python port of agent.dart buildAnonKindToLabel / buildAnonReverseMap."""
 from __future__ import annotations
+import hashlib
 import json
 import random
+from .action_enum import enumerate_action_space
 from typing import Any
 
 
@@ -15,6 +17,21 @@ _ANON_ALPHABET = (
     "0123456789"
     "!$%&*<>^~"
 )
+
+
+def field_alias(name: str, prefix: str = "p") -> str:
+    """Opaque, deterministic names shared by the board and target renderers in both engines."""
+    return prefix + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+
+
+def anonymous_value(value):
+    if isinstance(value, str):
+        return field_alias(value, "v")
+    if isinstance(value, list):
+        return [anonymous_value(item) for item in value]
+    if isinstance(value, dict):
+        return {field_alias(key): anonymous_value(item) for key, item in value.items()}
+    return value
 
 
 def _anon_index_to_label(i: int) -> str:
@@ -51,15 +68,14 @@ def build_anon_kind_to_label(game_def) -> dict[str, str]:
 
 
 def build_anon_reverse_map(valid_actions: list[dict[str, Any]]) -> dict[str, dict]:
-    """Sort actions by JSON representation, assign a1, a2, … Return label→action dict.
-
-    Per-state: the labels are drawn from the *currently legal* actions and are
-    renumbered every turn. Fine for the prompt-based benchmark, where the model
-    is handed `valid_actions` anyway. Not usable where the legal-move list must
-    stay hidden — use build_anon_action_shapes there.
-    """
+    """Number a supplied action space in deterministic JSON order."""
     sorted_actions = sorted(valid_actions, key=lambda a: json.dumps(a, sort_keys=True))
     return {f"a{i + 1}": a for i, a in enumerate(sorted_actions)}
+
+
+def stable_action_labels(game_def, state) -> dict[str, dict]:
+    """Include every concrete move, even ones unlocked later in an episode."""
+    return build_anon_reverse_map(enumerate_action_space(game_def, state))
 
 
 def build_random_board_symbols(game_def, seed: int | str) -> dict[str, str]:
@@ -110,9 +126,7 @@ def build_anon_action_shapes(game_def, rng: random.Random | None = None) -> tupl
                to translate an agent's anonymous action back to a real one.
 
     Derived from game.json alone, so the mapping is stable for the whole run
-    and can be published in RULES.md. build_anon_reverse_map cannot be
-    published that way: its labels enumerate the legal moves in the current
-    state, which is exactly the hint an unassisted run must not get.
+    and can be published without disclosing the list of currently legal moves.
 
     Ordering is alphabetical at every level, so the mapping is deterministic
     for a given pack. Pass `rng` to shuffle every level instead.
@@ -167,6 +181,8 @@ def resolve_anon_action(table: dict[str, dict], submitted: dict) -> dict | None:
         return None
 
     real: dict[str, Any] = {"action": entry["action"]}
+    if submitted.keys() - {"action"} != entry["params"].keys():
+        return None
     for key, value in submitted.items():
         if key == "action":
             continue
@@ -174,7 +190,7 @@ def resolve_anon_action(table: dict[str, dict], submitted: dict) -> dict | None:
         if param is None:
             return None
         if param["values"] is not None:
-            if value not in param["values"]:
+            if not isinstance(value, str) or value not in param["values"]:
                 return None
             real[param["name"]] = param["values"][value]
         else:

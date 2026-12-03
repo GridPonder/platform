@@ -838,8 +838,11 @@ void main() {
 
     test('an anonymous LlmAgent echoes the label it submitted', () async {
       final o = _setup();
+      final labels = buildAnonReverseMap(AgentObservation.actionSpace(o.game, o.engine.state));
+      final tap = labels.entries.firstWhere((entry) =>
+          entry.value.actionId == 'tap_cell' && jsonEncode(entry.value.params['position']) == '[0,0]');
       final agent = LlmAgent(
-          provider: _FixedReply('{"action": "a2"}'),
+          provider: _FixedReply('{"action": "${tap.key}"}'),
           displayName: 'fixed',
           anonymize: true);
       GameAction? lastAction;
@@ -853,21 +856,50 @@ void main() {
           .result
           .actions
           .single;
-      expect(buildAnonReverseMap(first.validActions)['a2'], chosen);
+      expect(chosen.toJson(), tap.value.toJson());
       expect(o.engine.executeTurn(chosen).accepted, isTrue);
       lastAction = chosen;
       final second = obs();
-      // Re-tapping is no longer offered, so the new labels cannot name it.
-      final now = buildAnonReverseMap(second.validActions)
-          .entries
-          .where((e) =>
-              jsonEncode(e.value.toJson()) == jsonEncode(chosen.toJson()))
-          .map((e) => e.key)
-          .firstOrNull;
-      expect(now, isNot('a2'));
+      expect(second.validActions.map((a) => jsonEncode(a.toJson())),
+          isNot(contains(jsonEncode(chosen.toJson()))));
       await agent.act(second).last;
       expect(agent.lastPrompt,
-          contains('LAST ACTION: {"action": "a2"}\nBOARD BEFORE:'));
+          contains('LAST ACTION: {"action": "${tap.key}"}\nBOARD BEFORE:'));
+    });
+
+    test('anonymous rejection ends the batch and is shown on the next prompt',
+        () async {
+      final o = _setup();
+      final labels = buildAnonReverseMap(
+          AgentObservation.actionSpace(o.game, o.engine.state));
+      final select = labels.entries
+          .firstWhere((entry) =>
+              entry.value.actionId == 'tap_cell' &&
+              jsonEncode(entry.value.params['position']) == '[0,0]')
+          .key;
+      final move = labels.entries
+          .firstWhere((entry) =>
+              entry.value.actionId == 'move' &&
+              entry.value.params['direction'] == 'right')
+          .key;
+      final agent = LlmAgent(
+        provider: _FixedReply(jsonEncode([
+          {'action': select}, {'action': select}, {'action': move},
+        ])),
+        displayName: 'fixed',
+        inferenceMode: 'fixed-n',
+        anonymize: true,
+      );
+      final events = await AgentRunner()
+          .run(o.engine, agent, anonymize: true, maxSteps: 3,
+              stepDelay: Duration.zero)
+          .toList();
+      expect(events.whereType<AgentStepActed>().length, 1);
+      expect(events[1], isA<AgentStepRejected>());
+      expect(o.engine.state.actionCount, 0);
+      expect(agent.lastPrompt,
+          contains('LAST ACTION: {"action": "$select"} — REJECTED'));
+      expect(agent.lastPrompt, isNot(contains('tap_cell')));
     });
 
     test('board did not change note', () {
