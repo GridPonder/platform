@@ -178,6 +178,9 @@ def run_level(
     max_attempts: int | None = None,
     full_attempts: bool = False,
     give_up_uses_attempt: bool = False,
+    fresh_attempts: bool = False,
+    explain: bool = False,
+    min_moves_before_give_up: int = 0,
     runner: str = "auto",
     input_mode: str = "text",
     packs_dir: Path = PACKS_DIR,
@@ -189,6 +192,8 @@ def run_level(
     board_legend: str = "normal",
     legend_seed: int = 0,
     legend_quiz: bool = False,
+    labels: str = "original",
+    label_seed: int = 0,
 ) -> dict[str, Any]:
     """Run one level with one model variant. Returns a result dict.
 
@@ -214,8 +219,13 @@ def run_level(
     validate_board_legend(board_legend, anon, no_rules, input_mode, runner)
     if legend_quiz and board_legend == "normal":
         raise ValueError("--legend-quiz requires a shown or hidden board legend")
-    if (input_mode != "text" or no_rules or observation_interval > 1
-            or board_legend != "normal" or give_up_uses_attempt):
+    validate_labels(labels, anon, no_rules, input_mode, board_legend, observation_interval, runner)
+    if (input_mode != "text" or no_rules or labels != "original" or observation_interval > 1
+            or board_legend != "normal" or give_up_uses_attempt or fresh_attempts
+            or explain or min_moves_before_give_up > 0):
+        if (explain or min_moves_before_give_up > 0 or fresh_attempts) and runner == "dart":
+            raise ValueError("--explain, --min-moves-before-give-up and --fresh-attempts "
+                             "need the Python runner")
         use_python = True
     else:
         use_python = runner == "python" or (runner == "auto" and not RUNNER_BIN.exists())
@@ -267,12 +277,20 @@ def run_level(
         cmd += ["--full-attempts"]
     if give_up_uses_attempt:
         cmd += ["--give-up-uses-attempt"]
+    if fresh_attempts:
+        cmd += ["--fresh-attempts"]
+    if explain:
+        cmd += ["--explain"]
+    if min_moves_before_give_up > 0:
+        cmd += ["--min-moves-before-give-up", str(min_moves_before_give_up)]
     if observation_interval > 1:
         cmd += ["--observation-interval", str(observation_interval)]
     if board_legend != "normal":
         cmd += ["--board-legend", board_legend, "--legend-seed", str(legend_seed)]
     if legend_quiz:
         cmd += ["--legend-quiz"]
+    if labels != "original":
+        cmd += ["--labels", labels, "--label-seed", str(label_seed)]
     if input_mode != "text":
         cmd += ["--input", input_mode]
 
@@ -537,6 +555,8 @@ def run_level(
                             if LENIENT_PARSE
                             else extract_action(response_text)
                         )
+                        if explain and action is not None:
+                            llm_entry["explanations"] = [action.get("explanation")]
                         if action is None and parse_tries_left > 0:
                             parse_tries_left -= 1
                             parse_retries_total += 1
@@ -547,12 +567,16 @@ def run_level(
                                 "action": "give_up",
                                 "memory": "Could not parse a valid action from response.",
                             }
+                            if explain:
+                                action["explanation"] = "(harness) response could not be parsed"
                         send(action)
                     else:
                         cap = step_size if mode == "fixed-n" else (max_n if mode == "flex-n" else None)
                         actions, memory = extract_actions_list(response_text, max_n=cap)
+                        if explain and actions:
+                            llm_entry["explanations"] = [a.get("explanation") for a in actions]
                         if not actions:
-                            _send_give_up(send, mode, "Could not parse valid actions from response.")
+                            _send_give_up(send, mode, "Could not parse valid actions from response.", explain)
                         else:
                             payload: dict[str, Any] = {"actions": actions}
                             if memory:
@@ -572,7 +596,7 @@ def run_level(
                     continue
                 consecutive_rejections += 1
                 if consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
-                    _send_give_up(send, mode, "Too many rejected actions.")
+                    _send_give_up(send, mode, "Too many rejected actions.", explain)
                     consecutive_rejections = 0
 
             elif etype == "reset":
@@ -644,6 +668,8 @@ def run_level(
         **({"no_rules": True} if no_rules else {}),
         **({"observation_interval": observation_interval} if observation_interval > 1 else {}),
         **legend_metadata(board_legend, legend_seed),
+        **label_metadata(labels, label_seed),
+        **protocol_metadata(explain, min_moves_before_give_up),
         "input_mode": input_mode,
         "runner": "python" if use_python else "dart",
         "success": success,
@@ -754,12 +780,17 @@ def run_legend_quiz(
     }
 
 
-def _send_give_up(send: Any, mode: str, memory: str) -> None:
-    """Send a give_up in the appropriate format for the current mode."""
+def _send_give_up(send: Any, mode: str, memory: str, explain: bool = False) -> None:
+    """Send a harness give_up in the appropriate format for the current mode.
+
+    In explain mode it carries an explanation, or the runner would refuse it."""
+    action: dict[str, Any] = {"action": "give_up"}
+    if explain:
+        action["explanation"] = f"(harness) {memory}"
     if mode == "single":
-        send({"action": "give_up", "memory": memory})
+        send({**action, "memory": memory})
     else:
-        send({"actions": [{"action": "give_up"}], "memory": memory})
+        send({"actions": [action], "memory": memory})
 
 
 # ── Resume helpers ─────────────────────────────────────────────────────────────
@@ -861,6 +892,26 @@ def legend_metadata(legend: str, seed: int) -> dict:
     return {"board_legend": legend, "legend_seed": seed} if legend != "normal" else {}
 
 
+def validate_labels(labels: str, anon: bool, no_rules: bool, input_mode: str,
+                    board_legend: str, observation_interval: int, runner: str) -> None:
+    if labels not in ("original", "opaque", "rewritten"):
+        raise ValueError("labels must be original, opaque or rewritten")
+    if labels != "original" and (anon or no_rules or input_mode != "text" or runner == "dart"
+                               or board_legend != "normal" or observation_interval > 1):
+        raise ValueError("opaque and rewritten labels require rules-given text and the Python runner, "
+                         "and cannot be combined with another label or cadence condition")
+
+
+def protocol_metadata(explain: bool, min_moves_before_give_up: int) -> dict:
+    return {**({"explain": True} if explain else {}),
+            **({"min_moves_before_give_up": min_moves_before_give_up}
+               if min_moves_before_give_up > 0 else {})}
+
+
+def label_metadata(labels: str, seed: int) -> dict:
+    return {"labels": labels, "label_seed": seed} if labels != "original" else {}
+
+
 def main() -> None:
     load_dotenv()
 
@@ -934,11 +985,28 @@ def main() -> None:
                         help="Count a give_up against --max-attempts: giving up on the last "
                              "attempt ends the run, and the prompt states the allowance "
                              "(Python runner only)")
+    parser.add_argument("--fresh-attempts", action="store_true",
+                        help="Every attempt starts with no memory and no trace of earlier "
+                             "attempts (independent samples). Python runner only.")
+    parser.add_argument("--explain", action="store_true",
+                        help="Require an \"explanation\" on every action and log it "
+                             "(llm_log[].explanations). Python runner only.")
+    parser.add_argument("--min-moves-before-give-up", type=int, default=0, metavar="K",
+                        help="Refuse give_up until K moves into an attempt and drop the "
+                             "'give up early' advice. Python runner only.")
     parser.add_argument("--no-rules", action="store_true",
                         help="Real board, symbols, kind names and actions, but no rule "
                              "text (game description, kind descriptions, goal prose, "
                              "status-header prose). Not combinable with --anon; text "
                              "input and Python runner only")
+    parser.add_argument("--labels", choices=["original", "opaque", "rewritten"], default="original",
+                        help="opaque: state every rule, but with meaningless kind, action, "
+                             "parameter and direction names (needs the pack's "
+                             "opaque_labels.json; text input and Python runner only). "
+                             "rewritten: the same rule text with the real names, as the "
+                             "wording control")
+    parser.add_argument("--label-seed", type=int, default=0,
+                        help="Which opaque labels are drawn (default: 0).")
     parser.add_argument("--input", choices=["text", "image", "text+image"],
                         default="text",
                         help="What the model sees: text grid, board image, or both. "
@@ -1014,6 +1082,8 @@ def main() -> None:
     try:
         validate_observation_interval(args.observation_interval, args.mode, args.anon, args.runner)
         validate_board_legend(args.board_legend, args.anon, args.no_rules, args.input, args.runner)
+        validate_labels(args.labels, args.anon, args.no_rules, args.input,
+                        args.board_legend, args.observation_interval, args.runner)
         if args.legend_quiz and args.board_legend == "normal":
             parser.error("--legend-quiz requires a shown or hidden board legend")
     except ValueError as exc:
@@ -1025,12 +1095,15 @@ def main() -> None:
         "inference_mode": args.mode,
         "observation_interval": args.observation_interval,
         **legend_metadata(args.board_legend, args.legend_seed),
+        **label_metadata(args.labels, args.label_seed),
         **({"legend_quiz": True} if args.legend_quiz else {}),
         "anon": args.anon,
         **({"no_rules": True} if args.no_rules else {}),
         **({"max_attempts": args.max_attempts} if args.max_attempts is not None else {}),
         **({"full_attempts": True} if args.full_attempts else {}),
         **({"give_up_uses_attempt": True} if args.give_up_uses_attempt else {}),
+        **({"fresh_attempts": True} if args.fresh_attempts else {}),
+        **protocol_metadata(args.explain, args.min_moves_before_give_up),
         "single_attempt": args.single_attempt,
         "input_mode": args.input,
         **batch_settings(args.mode, args.max_n, args.flex_penalty, args.step_size),
@@ -1060,8 +1133,16 @@ def main() -> None:
     if args.board_legend != "normal":
         mode_label += f", board legend {args.board_legend}"
         observation_tag += f"_legend-{args.board_legend}-{args.legend_seed}"
+    if args.labels != "original":
+        mode_label += f", {args.labels} labels"
+        observation_tag += f"_{args.labels}-{args.label_seed}"
     if args.legend_quiz:
         observation_tag += "_quiz"
+    if args.explain:
+        mode_label += ", explain"
+        observation_tag += "_explain"
+    if args.min_moves_before_give_up > 0:
+        observation_tag += f"_mingu{args.min_moves_before_give_up}"
     anon_label = " [anon]" if args.anon else (" [no-rules]" if args.no_rules else "")
     input_label = "" if args.input == "text" else f" [{args.input}]"
     print(f"Benchmark [{mode_label}]{anon_label}{input_label}: {total} run(s) — "
@@ -1096,6 +1177,7 @@ def main() -> None:
         "inference_mode": args.mode,
         "observation_interval": args.observation_interval,
         **legend_metadata(args.board_legend, args.legend_seed),
+        **label_metadata(args.labels, args.label_seed),
         **({"legend_quiz": True} if args.legend_quiz else {}),
         "step_size": args.step_size if args.mode == "fixed-n" else None,
         "max_n": args.max_n if args.mode == "flex-n" else None,
@@ -1190,10 +1272,15 @@ def main() -> None:
                         max_attempts=args.max_attempts,
                         full_attempts=args.full_attempts,
                         give_up_uses_attempt=args.give_up_uses_attempt,
+                        fresh_attempts=args.fresh_attempts,
+                        explain=args.explain,
+                        min_moves_before_give_up=args.min_moves_before_give_up,
                         observation_interval=args.observation_interval,
                         board_legend=args.board_legend,
                         legend_seed=args.legend_seed,
                         legend_quiz=args.legend_quiz,
+                        labels=args.labels,
+                        label_seed=args.label_seed,
                         runner=args.runner,
                         input_mode=args.input,
                         packs_dir=args.packs_dir,

@@ -38,6 +38,7 @@ from engines.python.anon import (
     build_random_board_symbols,
     resolve_anon_action,
 )
+from engines.python.opaque import OpaqueLabelError, OpaqueLabels
 from engines.python.action_enum import enumerate_actions
 from engines.python.gold_path import benchmark_budget_length, gold_path_length
 
@@ -186,6 +187,15 @@ def main() -> None:
              "and only the total budget ends the run.",
     )
     parser.add_argument(
+        "--fresh-attempts",
+        action="store_true",
+        default=False,
+        help="Make every attempt an independent sample: memory is cleared on "
+             "reset, no PREVIOUS ATTEMPT line is shown, and the prompt reads "
+             "as a first attempt (attempt 1, actions counted from 0). Use with "
+             "--max-attempts for variance runs.",
+    )
+    parser.add_argument(
         "--max-attempts",
         type=int,
         default=None,
@@ -236,6 +246,33 @@ def main() -> None:
              "or --observation harness.",
     )
     parser.add_argument(
+        "--labels", choices=["original", "opaque", "rewritten"], default="original",
+        help="'opaque' keeps every rule but replaces kind, action, parameter "
+             "and direction names with meaningless labels, using the pack's "
+             "authored opaque_labels.json (see engines/python/opaque.py). "
+             "'rewritten' shows that same rule text with the real names. "
+             "Rules-given text paper observations only.",
+    )
+    parser.add_argument("--label-seed", type=int, default=0)
+    parser.add_argument(
+        "--explain",
+        action="store_true",
+        default=False,
+        help="Require a non-empty \"explanation\" string on every action "
+             "object (give_up included). An action without one is refused "
+             "as a schema rejection, which costs no move. The prompt states "
+             "the rule and shows it in every example.",
+    )
+    parser.add_argument(
+        "--min-moves-before-give-up",
+        type=int,
+        default=0,
+        metavar="K",
+        help="Refuse give_up (schema rejection, no cost) until K moves were "
+             "made in the current attempt, and drop the prompt's 'give up "
+             "early if stuck' advice. 0 (default) keeps the historical prompt.",
+    )
+    parser.add_argument(
         "--observation",
         choices=["full", "harness"],
         default="full",
@@ -266,6 +303,7 @@ def main() -> None:
     total_mul: int = args.total_multiplier
     max_attempts: int = max(1, args.max_attempts or 1)
     single_attempt: bool = bool(args.single_attempt)
+    fresh_attempts: bool = bool(args.fresh_attempts)
     if single_attempt:
         max_attempts = 1
     mode: str = args.mode
@@ -282,6 +320,12 @@ def main() -> None:
     if no_rules and (anon or args.observation == "harness"):
         _die("--no-rules cannot be combined with --anon or --observation harness")
         return
+    opaque_labels = args.labels != "original"
+    explain_mode: bool = args.explain
+    min_moves_give_up: int = max(0, args.min_moves_before_give_up)
+    if opaque_labels and (anon or no_rules or randomized_symbols or args.input != "text"
+                          or observation_interval > 1 or args.observation == "harness"):
+        parser.error("opaque labels require rules-given text paper observations")
     observation_mode: str = args.observation
     input_mode: str = args.input
     # Anon mode would defeat itself if we shipped a sprite-rendered board, so
@@ -324,6 +368,19 @@ def main() -> None:
         kind_symbol_overrides = build_random_board_symbols(
             game_def, f"{args.legend_seed}:{pack_id}:{level_id}"
         )
+
+    # The engine plays the real definitions; prompts use these.
+    opaque: OpaqueLabels | None = None
+    if opaque_labels:
+        try:
+            opaque = OpaqueLabels.load(pack_dir, game_def, level_def,
+                                       f"{args.label_seed}:{pack_id}",
+                                       names="opaque" if args.labels == "opaque" else "original")
+        except OpaqueLabelError as e:
+            _die(str(e))
+            return
+    prompt_game = opaque.game_def if opaque else game_def
+    prompt_level = opaque.level_def if opaque else level_def
 
     engine = TurnEngine(game_def, level_def)
     legend_answers = {}
@@ -414,6 +471,8 @@ def main() -> None:
 
         if anon:
             current_anon_map = build_anon_reverse_map(valid_actions)
+        elif opaque:
+            valid_actions = opaque.alias_actions(valid_actions)
 
         if observation_mode == "harness":
             inv = engine.state.avatar.item if engine.state.avatar.enabled else None
@@ -453,13 +512,17 @@ def main() -> None:
         if include_image:
             png, image_marks = _get_renderer()(game_def, prompt_state, pack_dir, level_def)
 
+        shown_last = last_action if observation_interval == 1 else None
+        if opaque and shown_last is not None:
+            shown_last = opaque.alias_action(shown_last)
         prompt = build_prompt(
-            game_def,
-            level_def,
+            prompt_game,
+            prompt_level,
             prompt_state,
-            attempt_number=attempt_number,
-            total_actions=observed_total if hidden else total_now,
-            last_action=last_action if observation_interval == 1 else None,
+            attempt_number=1 if fresh_attempts else attempt_number,
+            total_actions=(observed_total if hidden
+                           else engine.state.action_count if fresh_attempts else total_now),
+            last_action=shown_last,
             previous_board_text=prev_board_text if observation_interval == 1 else None,
             previous_inventory=prev_inventory if observation_interval == 1 else None,
             previous_status=prev_status if observation_interval == 1 else None,
@@ -482,6 +545,9 @@ def main() -> None:
             observation_actions=observation_actions,
             observation_outcomes=observation_outcomes,
             board_legend=board_legend,
+            opaque=opaque,
+            explain=explain_mode,
+            min_moves_before_give_up=min_moves_give_up,
         )
         if single_attempt or (args.give_up_uses_attempt and max_attempts == 1):
             prompt = _single_attempt_prompt(prompt)
@@ -490,10 +556,15 @@ def main() -> None:
                 "Use observations to infer the rules and revise your plan when an attempt fails. "
                 if no_rules else ""
             )
+            # The header's first advice line differs under --min-moves-before-give-up.
+            advice = ("Minimize total actions — give up early if stuck rather than wasting moves."
+                      if min_moves_give_up == 0 else "Minimize total actions.\n")
+            assert advice in prompt
             prompt = prompt.replace(
-                "Minimize total actions — give up early if stuck rather than wasting moves.",
+                advice.rstrip("\n"),
                 f"You have up to {max_attempts} attempts on this level. "
-                f"{discovery_instruction}Your memory notes carry over when the board resets. "
+                f"{discovery_instruction}"
+                f"{'' if fresh_attempts else 'Your memory notes carry over when the board resets. '}"
                 "Minimize actions while trying to solve.",
                 1,
             )
@@ -532,7 +603,7 @@ def main() -> None:
 
     def do_reset(reason: str, loss_reason: str | None = None) -> None:
         nonlocal attempt_number, last_action, prev_board_text, prev_inventory, prev_status, seen_states
-        nonlocal previous_attempt, last_rejected, last_action_label
+        nonlocal previous_attempt, last_rejected, last_action_label, memory
         engine.reset()
         submitted_actions.clear()
         submission_outcomes.clear()
@@ -550,6 +621,9 @@ def main() -> None:
         prev_inventory = None
         prev_status = None
         seen_states = {engine.state_key()}
+        if fresh_attempts:
+            memory = ""
+            previous_attempt = None
         _out({
             "event": "reset",
             "attempt": attempt_number,
@@ -589,7 +663,7 @@ def main() -> None:
         return {**_terminal("lost"), "loss_reason": loss_reason}
 
     def engine_loss_reason(result) -> str:
-        return describe_loss(level_def, result.lose_reason, anonymize=anon or randomized_symbols,
+        return describe_loss(prompt_level, result.lose_reason, anonymize=anon or randomized_symbols,
                              no_rules=no_rules)
 
     def end_attempt(reason: str, loss_reason: str | None = None) -> bool:
@@ -618,7 +692,7 @@ def main() -> None:
         nonlocal consecutive_schema, consecutive_illegal
         nonlocal prev_board_text, prev_inventory, prev_status, last_rejected
         last_rejected = (
-            {k: v for k, v in action_input.items() if k != "memory"},
+            {k: v for k, v in action_input.items() if k not in ("memory", "explanation")},
             prompt_detail if prompt_detail is not None else detail,
         )
         if observation_interval > 1:
@@ -652,11 +726,12 @@ def main() -> None:
              and e.get("reason")),
             None,
         )
-        if veto_reason is not None and not anon and not no_rules and not randomized_symbols:
+        if (veto_reason is not None and not anon and not no_rules
+                and not randomized_symbols and not opaque):
             return veto_reason, veto_reason
         if anon:
             return f"{submitted.get('action')} is not legal in this state", "not legal in this state"
-        detail = f"{real['action']} is not legal in this state"
+        detail = f"{submitted.get('action')} is not legal in this state"
         return detail, detail
 
     def resolve(action_input: dict) -> tuple[dict | None, str | None, dict | None]:
@@ -676,14 +751,39 @@ def main() -> None:
             real = current_anon_map.get(submitted_id)
             if real is None:
                 return None, f"unknown action label {submitted_id!r}", None
+        elif opaque:
+            # Validated in the aliased schema, so no error names a real one.
+            submitted = {k: v for k, v in action_input.items()
+                         if k not in ("action", "memory", "explanation")}
+            err = _validate_params(prompt_game, submitted_id, submitted)
+            if err is not None:
+                return None, err, None
+            real = opaque.resolve({"action": submitted_id, **submitted})
         else:
-            real = {k: v for k, v in action_input.items() if k != "memory"}
+            real = {k: v for k, v in action_input.items()
+                    if k not in ("memory", "explanation")}
 
         params = {k: v for k, v in real.items() if k != "action"}
         err = _validate_params(game_def, real["action"], params)
         if err is not None:
             return None, err, None
         return real, None, params
+
+    def gate(action_input: dict) -> str | None:
+        """Refusals of the explain and min-moves modes, as a schema error text.
+
+        Checked before anything is executed, so a refusal never costs a move.
+        """
+        if explain_mode:
+            explanation = action_input.get("explanation")
+            if not (isinstance(explanation, str) and explanation.strip()):
+                return 'every action needs a non-empty "explanation" string'
+        if (action_input.get("action") == "give_up" and min_moves_give_up > 0
+                and engine.state.action_count < min_moves_give_up):
+            return (f"give_up is refused until you have made at least "
+                    f"{min_moves_give_up} moves in this attempt "
+                    f"(made so far: {engine.state.action_count})")
+        return None
 
     # ── Initial state ─────────────────────────────────────────────────────────
     emit_state()
@@ -710,6 +810,15 @@ def main() -> None:
                 print(f'Missing "action" field: {trimmed}', file=sys.stderr)
                 continue
 
+            gate_error = gate(inp)
+            if gate_error is not None:
+                reject(inp, "schema", gate_error)
+                if consecutive_schema >= _MAX_CONSECUTIVE_SCHEMA:
+                    _out(lost_event(_REASON_SCHEMA))
+                    break
+                emit_state()
+                continue
+
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
                 if single_attempt or (args.give_up_uses_attempt and attempt_number >= max_attempts):
@@ -728,13 +837,13 @@ def main() -> None:
                 submitted_actions.append({k: v for k, v in inp.items() if k != "memory"})
             else:
                 prev_board_text = render_board(
-                    engine.state, game_def, include_legend=False,
+                    engine.state, prompt_game, include_legend=False,
                     kind_symbol_overrides=kind_symbol_overrides,
-                    level_def=level_def,
+                    level_def=prompt_level,
                     randomized_symbols=randomized_symbols,
                 )
                 prev_inventory = engine.state.avatar.item if engine.state.avatar.enabled else None
-                prev_status = status_fingerprint(game_def, level_def, engine.state)
+                prev_status = status_fingerprint(prompt_game, prompt_level, engine.state)
 
             real, schema_error, game_params = resolve(
                 {k: v for k, v in inp.items() if k != "memory"}
@@ -803,6 +912,14 @@ def main() -> None:
             if action_id is None:
                 continue
 
+            gate_error = gate(action_input)
+            if gate_error is not None:
+                reject(action_input, "schema", gate_error)
+                if consecutive_schema >= _MAX_CONSECUTIVE_SCHEMA:
+                    _out(lost_event(_REASON_SCHEMA))
+                    outer_break = True
+                break
+
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
                 if (mode == "full" or single_attempt
@@ -819,13 +936,13 @@ def main() -> None:
                 break
 
             prev_board_text = render_board(
-                engine.state, game_def, include_legend=False,
+                engine.state, prompt_game, include_legend=False,
                 kind_symbol_overrides=kind_symbol_overrides,
-                level_def=level_def,
+                level_def=prompt_level,
                 randomized_symbols=randomized_symbols,
             )
             prev_inventory = engine.state.avatar.item if engine.state.avatar.enabled else None
-            prev_status = status_fingerprint(game_def, level_def, engine.state)
+            prev_status = status_fingerprint(prompt_game, prompt_level, engine.state)
 
             real, schema_error, game_params = resolve(
                 {k: v for k, v in action_input.items() if k != "memory"}

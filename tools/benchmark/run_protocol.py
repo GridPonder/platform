@@ -18,12 +18,16 @@ CONDITION_DEFAULTS: dict[str, Any] = {
     "anon": False,
     "input_mode": "text",
     "no_rules": False,
+    "labels": "original",
     "observation_interval": 1,
     "board_legend": "normal",
     "single_attempt": False,
     "max_attempts": 1,
     "full_attempts": False,
     "give_up_uses_attempt": False,
+    "fresh_attempts": False,
+    "explain": False,
+    "min_moves_before_give_up": 0,
 }
 
 # Batch settings belong to one inference mode each: the per-call action count
@@ -38,11 +42,13 @@ BATCH_SETTINGS: tuple[str, ...] = ("step_size", "max_n", "flex_penalty")
 # Every field of a condition, in a stable order (leaderboard columns).
 CONDITION_FIELDS: tuple[str, ...] = (*CONDITION_DEFAULTS, *BATCH_SETTINGS)
 
-# Settings a resumed run must also match. The seed pairs a shown-legend run
+# Settings a resumed run must also match. The label seed picks which opaque
+# labels a run draws. The legend seed pairs a shown-legend run
 # with a hidden-legend run, and the quiz adds a scored call after play, but
 # runs that differ only in these measure the same condition.
 RESUME_ONLY_DEFAULTS: dict[str, Any] = {
     "legend_seed": 0,
+    "label_seed": 0,
     "legend_quiz": False,
 }
 
@@ -70,6 +76,8 @@ def run_protocol(meta: dict) -> dict[str, Any]:
     if protocol["board_legend"] == "normal":
         # The seed only matters when symbols are randomized.
         protocol["legend_seed"] = RESUME_ONLY_DEFAULTS["legend_seed"]
+    if protocol["labels"] == "original":
+        protocol["label_seed"] = RESUME_ONLY_DEFAULTS["label_seed"]
     return protocol
 
 

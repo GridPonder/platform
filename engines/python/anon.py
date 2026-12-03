@@ -98,7 +98,7 @@ def build_random_board_symbols(game_def, seed: int | str) -> dict[str, str]:
     }
 
 
-def build_anon_action_shapes(game_def) -> tuple[list[dict], dict[str, dict]]:
+def build_anon_action_shapes(game_def, rng: random.Random | None = None) -> tuple[list[dict], dict[str, dict]]:
     """Anonymise the action *schema*, not the legal-move list.
 
     Returns ``(shapes, table)``:
@@ -115,18 +115,24 @@ def build_anon_action_shapes(game_def) -> tuple[list[dict], dict[str, dict]]:
     state, which is exactly the hint an unassisted run must not get.
 
     Ordering is alphabetical at every level, so the mapping is deterministic
-    for a given pack.
+    for a given pack. Pass `rng` to shuffle every level instead.
     """
+    def ordered(items, key=None) -> list:
+        items = sorted(items, key=key)
+        if rng is not None:
+            rng.shuffle(items)
+        return items
+
     shapes: list[dict] = []
     table: dict[str, dict] = {}
 
-    for a_idx, action in enumerate(sorted(game_def.actions, key=lambda a: a["id"])):
+    for a_idx, action in enumerate(ordered(game_def.actions, key=lambda a: a["id"])):
         alias = f"a{a_idx + 1}"
         params: dict = action.get("params") or {}
         shape_params: dict[str, dict] = {}
         table_params: dict[str, dict] = {}
 
-        for p_idx, name in enumerate(sorted(params.keys())):
+        for p_idx, name in enumerate(ordered(params.keys())):
             spec = params[name]
             p_alias = f"p{p_idx + 1}"
             new_spec: dict[str, Any] = {}
@@ -136,7 +142,7 @@ def build_anon_action_shapes(game_def) -> tuple[list[dict], dict[str, dict]]:
                 new_spec["type"] = spec["type"]
             values = spec.get("values")
             if values:
-                value_alias = {f"v{v_idx + 1}": v for v_idx, v in enumerate(sorted(values, key=str))}
+                value_alias = {f"v{v_idx + 1}": v for v_idx, v in enumerate(ordered(values, key=str))}
                 new_spec["values"] = list(value_alias.keys())
                 table_params[p_alias] = {"name": name, "values": value_alias}
             else:

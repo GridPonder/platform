@@ -124,8 +124,17 @@ def build_prompt(
     observation_actions: tuple[dict, ...] = (),
     observation_outcomes: tuple[str, ...] = (),
     board_legend: str = "normal",
+    opaque=None,
+    explain: bool = False,
+    min_moves_before_give_up: int = 0,
 ) -> str:
     """Build the full LLM prompt string matching the Dart runner output.
+
+    explain: require an "explanation" field on every action object (the
+    runner rejects actions without one). Python runner only.
+    min_moves_before_give_up: when > 0, drop the "give up early" advice and
+    say that give_up is refused until that many moves were made in the
+    current attempt. Python runner only.
 
     text_board: when False, the rendered grid + legend are replaced with a
     short note pointing to the attached image. Used for input mode "image".
@@ -151,7 +160,24 @@ def build_prompt(
     On hidden turns, state and total_actions describe the last observation.
     observation_actions contains submissions since the previous observation.
     observation_outcomes is populated only once the observation refreshes.
+    opaque: an `OpaqueLabels`; pass its game_def and level_def, aliased
+    actions, and no other label mode. Python-only, like no_rules.
     """
+    if opaque is not None:
+        if anonymize or no_rules or board_legend != "normal" or not text_board or attach_image:
+            raise ValueError("opaque labels need a rules-given text observation")
+        # The model's own words are never relabelled or checked for leaks.
+        own_words: dict[str, str] = {}
+        if memory:
+            own_words["\ue000"] = memory
+            memory = "\ue000"
+        if rejected_action is not None:
+            own_words['{"action": "\\ue001"}'] = json.dumps(
+                {k: v for k, v in rejected_action.items() if k != "memory"}, sort_keys=True)
+            rejected_action = {"action": "\ue001"}
+            # Names only aliased labels, but may quote a label the model made up.
+            own_words["\ue002"] = rejection_detail or "not legal in this state"
+            rejection_detail = "\ue002"
     hidden = bool(observation_actions) and not observation_outcomes
     randomized_symbols = board_legend != "normal"
     if valid_actions is None:
@@ -337,7 +363,7 @@ def build_prompt(
     # ── Header ────────────────────────────────────────────────────────────────
     title_line = (
         "You are playing a grid puzzle."
-        if anonymize or no_rules
+        if anonymize or no_rules or (opaque is not None and opaque.opaque)
         else f'You are playing a grid puzzle called "{game_def.title}".'
     )
     if anonymize:
@@ -371,6 +397,16 @@ def build_prompt(
         if (text_board and attach_image) else ""
     )
 
+    if min_moves_before_give_up > 0:
+        give_up_advice = "Minimize total actions."
+        give_up_condition = (
+            f" (refused until you have made at least {min_moves_before_give_up} "
+            f"moves in the current attempt; a refused give_up costs nothing)"
+        )
+    else:
+        give_up_advice = "Minimize total actions — give up early if stuck rather than wasting moves."
+        give_up_condition = ""
+
     cadence = (
         f"An updated board is shown after every {observation_interval} submitted actions. "
         "Between updates, use the last observed board and your submitted actions to choose the next action.\n"
@@ -380,7 +416,7 @@ def build_prompt(
     total_label = "Actions at last observation" if hidden else "Total actions across all attempts"
     header = (
         f"{title_line}\n"
-        f"Minimize total actions — give up early if stuck rather than wasting moves.\n"
+        f"{give_up_advice}\n"
         f"Attempt {attempt_number} | {total_label}: {total_actions}\n"
         f"{cadence}"
         f"{description_section}{guide_section}{memory_section}\n"
@@ -389,7 +425,7 @@ def build_prompt(
         f"\n"
         f"{_action_formats(game_def, anonymize, show_available=not hidden)}"
         f"{available_actions}"
-        f'{{"action": "give_up"}} — reset and start a fresh attempt'
+        f'{{"action": "give_up"}} — reset and start a fresh attempt{give_up_condition}'
     )
 
     # ── Examples ──────────────────────────────────────────────────────────────
@@ -400,10 +436,15 @@ def build_prompt(
     else:
         ex1, ex2 = _format_examples(game_def)
 
-    tail = _prompt_tail(inference_mode, step_size, max_n, ex1=ex1, ex2=ex2)
+    tail = _prompt_tail(inference_mode, step_size, max_n, ex1=ex1, ex2=ex2, explain=explain)
     coordinates = f"{_COORDINATES_NOTE}\n" if text_board else ""
 
     prompt = f"{header}\n\n{coordinates}{tail}"
+    if opaque is not None:
+        prompt = opaque.finish_prompt(prompt)
+        for mark, words in own_words.items():
+            prompt = prompt.replace(mark, words, 1)
+        return prompt
     return strip_status_prose(prompt) if no_rules else prompt
 
 
@@ -636,7 +677,10 @@ def _prompt_tail(
     *,
     ex1: str,
     ex2: str,
+    explain: bool = False,
 ) -> str:
+    if explain:
+        return _explain_tail(inference_mode, step_size, max_n, ex1=ex1, ex2=ex2)
     ex2_mem = ex2[:-1] + ', "memory": "Useful observation about the level."}'
 
     if inference_mode == "fixed-n":
@@ -694,6 +738,83 @@ def _prompt_tail(
             f"\n"
             f"Choose the action most likely to reach the goal in fewest total actions (summed across attempts)."
         )
+
+
+_EXPLAIN_RULE = (
+    'EXPLANATIONS REQUIRED: every action object you output, give_up included, '
+    'must carry an "explanation" field: one or two sentences on why you chose '
+    'this action and what you expect it to do to the board. An action without '
+    'a non-empty explanation is refused and not executed (a refused action '
+    'costs no move).'
+)
+
+
+def _with_explanation(example: str, text: str) -> str:
+    return example[:-1] + f', "explanation": "{text}"}}'
+
+
+def _explain_tail(
+    inference_mode: str,
+    step_size: int,
+    max_n: int | None,
+    *,
+    ex1: str,
+    ex2: str,
+) -> str:
+    """Prompt tail for explain mode: same contract, every action explained."""
+    e1 = _with_explanation(ex1, "Why this action, and what I expect it to change.")
+    e2 = _with_explanation(ex2, "Why this action, and what I expect it to change.")
+    e2_mem = e2[:-1] + ', "memory": "Useful observation about the level."}'
+    give_up = ('{"action": "give_up", "explanation": "Why this attempt cannot succeed.", '
+               '"memory": "Dead end. Must try a different approach."}')
+    if inference_mode == "single":
+        return (
+            "Respond with ONLY a JSON object on a single line.\n"
+            'You may optionally update your persistent memory by adding a "memory" field '
+            "(replaces previous memory).\n"
+            f"{_EXPLAIN_RULE}\n"
+            "Examples:\n"
+            f"  {e1}\n"
+            f"  {e2_mem}\n"
+            f"  {give_up}\n"
+            "\n"
+            "Choose the action most likely to reach the goal in fewest total actions (summed across attempts)."
+        )
+    if inference_mode == "full":
+        return (
+            "Respond with a JSON array containing every action needed to solve the level. "
+            "No further board state will be shown — plan the complete sequence now.\n"
+            'Add a "memory" field to the last action if useful.\n'
+            f"{_EXPLAIN_RULE}\n"
+            "Example:\n"
+            f"  [{e1}, {e2}, {e2_mem}]\n"
+            "\n"
+            "Output the shortest sequence you are confident will solve the level."
+        )
+    if inference_mode == "fixed-n":
+        count_line = (f"Respond with ONLY a JSON array of up to {step_size} actions on a single line, "
+                      "no text outside the JSON. You may output fewer if the goal is reachable in fewer steps.\n"
+                      "You will receive updated board state after the batch is applied.")
+        closing = "Choose actions most likely to reach the goal in fewest total actions (summed across attempts)."
+    else:
+        count_line = (
+            f"Respond with ONLY a JSON array of 1 to {max_n} actions on a single line, no text outside the JSON.\n"
+            if max_n is not None
+            else "Respond with ONLY a JSON array of one or more actions on a single line, no text outside the JSON.\n"
+        ) + ("Each action beyond the first counts as only 0.5 toward your total action score "
+             "(e.g. outputting 3 actions = 2 effective actions). Minimize your effective total across all attempts.")
+        closing = "Choose actions most likely to reach the goal in fewest effective actions (summed across attempts)."
+    return (
+        f"{count_line}\n"
+        'Add a "memory" field to the last action to update your notes (replaces previous memory).\n'
+        f"{_EXPLAIN_RULE}\n"
+        "Examples:\n"
+        f"  [{e1}]\n"
+        f"  [{e1}, {e2_mem}]\n"
+        f"  [{give_up}]\n"
+        "\n"
+        f"{closing}"
+    )
 
 
 def build_observation(

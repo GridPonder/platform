@@ -23,18 +23,22 @@ if (existsSync(leaderboardPath)) {
 }
 
 // The page compares models under one condition per view (mode, anon, input).
-// Experimental conditions recorded by aggregate.py (rules withheld, delayed
+// Experimental conditions recorded by aggregate.py (rules withheld, opaque labels, delayed
 // observations, randomized legends, attempt policies) are left out, and for
 // each mode only the most common batch setting is kept, so rows, baselines
 // and charts never mix conditions. Missing fields mean the default.
 const EXPERIMENTAL_DEFAULTS: Record<string, unknown> = {
   no_rules: false,
+  labels: 'original',
   observation_interval: 1,
   board_legend: 'normal',
   single_attempt: false,
   max_attempts: 1,
   full_attempts: false,
   give_up_uses_attempt: false,
+  fresh_attempts: false,
+  explain: false,
+  min_moves_before_give_up: 0,
 };
 const BATCH_FIELDS = ['step_size', 'max_n', 'flex_penalty'];
 const isStandard = (entry: Record<string, unknown>) =>

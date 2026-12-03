@@ -92,6 +92,25 @@ per-million-token rates produce an estimate. Output token usage is assumed to
 include hidden reasoning tokens, as it does for the supported flagship
 transports.
 
+## Diagnostic protocol modes
+
+`bench.py` has four optional switches for diagnosing why a model lost. They
+need the Python runner and are off by default, so the standard prompts and
+protocol stay unchanged.
+
+| Flag | Effect |
+| --- | --- |
+| `--explain` | Every action object, `give_up` included, must carry a non-empty `"explanation"` string. The prompt states the rule and shows it in every example. An action without one is refused as a schema rejection, which costs no move. Explanations are logged per call in `llm_log[].explanations`. |
+| `--min-moves-before-give-up K` | Removes the "give up early if stuck" advice and refuses `give_up` until K moves were made in the current attempt. A refused give-up costs nothing. |
+| `--give-up-uses-attempt` | A voluntary `give_up` uses one of `--max-attempts`, so giving up on the last attempt ends the run as a loss. Without it a give-up resets for free and only the total action budget ends the run. |
+| `--max-attempts N` | Attempts per level, passed through to the runner (runner default 1). |
+| `--fresh-attempts` | Every attempt is an independent sample: memory is cleared on reset, the PREVIOUS ATTEMPT line is dropped, and the prompt reads as a first attempt. Results still count attempts. Python runner only. |
+| `--fresh-attempts` | Every attempt is an independent sample: memory is cleared on reset, the PREVIOUS ATTEMPT line is dropped, and the prompt reads as a first attempt. Results still count attempts. |
+
+Result files get an `_explain` and/or `_minguK` suffix, and every result
+records which modes were active. Requiring explanations can change how a
+model plays, so keep explain-mode runs separate from standard results.
+
 ## Full queue
 
 The eleven standard configurations are generated with:
