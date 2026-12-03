@@ -83,3 +83,14 @@ def test_min_moves_keeps_the_attempt_allowance_notice():
                   "--max-attempts", "3")[0]["prompt"]
     assert "You have up to 3 attempts on this level." in prompt
     assert "give up early" not in prompt
+
+
+def test_min_moves_works_with_a_single_attempt():
+    """--min-moves-before-give-up already drops the "give up early" advice that
+    the one-attempt rewrite otherwise expects to find."""
+    for args in (("--single-attempt",),
+                 ("--give-up-uses-attempt", "--max-attempts", "1")):
+        prompt = _run([], "--min-moves-before-give-up", "5", *args)[0]["prompt"]
+        assert "exactly ONE attempt" in prompt
+        assert "give up early" not in prompt
+        assert "refused until you have made at least 5 moves" in prompt

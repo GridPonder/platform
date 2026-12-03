@@ -90,6 +90,9 @@ def _single_attempt_prompt(prompt: str) -> str:
     agent must be told that instead. Each required phrase must be present:
     a silent miss would leave the agent believing it can retry."""
     for old, new, required in _SINGLE_ATTEMPT_EDITS:
+        # --min-moves-before-give-up already dropped the "give up early" advice.
+        if old.startswith("Minimize total actions") and old not in prompt:
+            old = "Minimize total actions.\n"
         if required is not None and prompt.count(old) != required:
             _die(f"--single-attempt: prompt wording changed; expected {required}x {old!r}")
         prompt = prompt.replace(old, new)
