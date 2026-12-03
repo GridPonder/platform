@@ -28,6 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from engines.python.loader import load_pack
 from engines.python._turn_engine import TurnEngine, TurnResult
+from trace_cells import board_snapshot, step_cells
 from engines.python.text_renderer import render as render_board
 from engines.python.observation import build_prompt, readout_lines, status_fingerprint
 from engines.python.goal_renderer import describe_loss, render_goals
@@ -166,6 +167,7 @@ def _level_action_cap(level_def: dict) -> int | None:
         if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
             return limit
     return None
+
 
 
 def main() -> None:
@@ -461,6 +463,9 @@ def main() -> None:
     observed_total = 0
     trace_on: bool = bool(args.trace)
     trace_step = 0
+    # Board contents as of the last traced step, so each step can list the
+    # cells it changed.
+    trace_board = board_snapshot(engine.state) if trace_on else None
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -472,7 +477,7 @@ def main() -> None:
 
     def trace_action(action_input: dict, result: str,
                      detail: str | None = None) -> None:
-        nonlocal trace_step
+        nonlocal trace_step, trace_board
         if not trace_on:
             return
         trace_step += 1
@@ -483,6 +488,10 @@ def main() -> None:
         }
         if detail is not None:
             entry["detail"] = detail
+        cells = step_cells(game_def, engine.state, level_def, action_input, trace_board)
+        trace_board = board_snapshot(engine.state)
+        if cells:
+            entry["cells"] = cells
         trace_mark(entry)
 
     def trace_accepted(action_input: dict, result) -> None:
@@ -642,9 +651,11 @@ def main() -> None:
 
     def do_reset(reason: str, loss_reason: str | None = None) -> None:
         nonlocal attempt_number, last_action, prev_board_text, prev_inventory, prev_status, seen_states
-        nonlocal previous_attempt, last_rejected, last_action_label, memory
+        nonlocal previous_attempt, last_rejected, last_action_label, memory, trace_board
         trace_mark({"result": "reset", "reason": reason})
         engine.reset()
+        if trace_on:
+            trace_board = board_snapshot(engine.state)
         submitted_actions.clear()
         submission_outcomes.clear()
         attempt_number += 1

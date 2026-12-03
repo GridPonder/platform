@@ -9,11 +9,32 @@ from test_runner_feedback import _LEFT, _SELECT, _level, _run
 _RIGHT = {"action": "move", "direction": "right"}
 
 
-def _trace(events: list[dict]) -> list[dict]:
+def _trace(events: list[dict], *, cells: bool = False) -> list[dict]:
+    """Trace entries; the per-step "cells" are dropped unless asked for."""
+    drop = {"event"} if cells else {"event", "cells"}
     return [
-        {k: v for k, v in e.items() if k != "event"}
+        {k: v for k, v in e.items() if k not in drop}
         for e in events if e["event"] == "trace"
     ]
+
+
+def test_trace_steps_record_the_cells_they_touch():
+    events = _run([_SELECT, _RIGHT, _LEFT], "--trace")
+    steps = [t for t in _trace(events, cells=True) if "step" in t]
+    # No avatar here: the selected piece stands in for it, and the tap's
+    # position parameter is the step's target.
+    assert steps[0]["cells"] == {"selected": [0, 0], "targets": [[0, 0]]}
+    # Moving the piece changes the cell it left and the cell it entered.
+    assert steps[1]["cells"] == {"selected": [1, 0], "changed": [[0, 0], [1, 0]]}
+    assert steps[2]["cells"] == {"selected": [0, 0], "changed": [[0, 0], [1, 0]]}
+    marks = [t for t in _trace(events, cells=True) if "step" not in t]
+    assert all("cells" not in t for t in marks)
+
+
+def test_out_of_board_positions_are_not_targets():
+    events = _run([{"action": "tap_cell", "position": [7, 0]}, _SELECT], "--trace")
+    first = _trace(events, cells=True)[0]
+    assert "targets" not in first.get("cells", {})
 
 
 def test_trace_is_off_by_default_and_changes_nothing_else():
@@ -95,5 +116,6 @@ def test_run_level_returns_the_trace_only_when_asked():
     assert "trace" not in plain
     assert traced["runner"] == "python"
     assert traced["trace"][0]["result"] == "give_up"
+    assert "avatar" in traced["trace"][0]["cells"]
     assert traced["trace"][-1]["result"] == "end"
     assert traced["trace"][-1]["outcome"] == "lost"

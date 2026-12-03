@@ -1010,6 +1010,11 @@ def main() -> None:
                         help="Count a give_up against --max-attempts: giving up on the last "
                              "attempt ends the run, and the prompt states the allowance "
                              "(Python runner only)")
+    parser.add_argument("--trace", action="store_true",
+                        help="Record every executed step with the grid cells it touched "
+                             "(avatar, selected piece, targeted cells) in each level "
+                             "result, for heatmap.py. Prompts are unchanged. Python "
+                             "runner only.")
     parser.add_argument("--fresh-attempts", action="store_true",
                         help="Every attempt starts with no memory and no trace of earlier "
                              "attempts (independent samples). Python runner only.")
@@ -1131,6 +1136,7 @@ def main() -> None:
         **({"full_attempts": True} if args.full_attempts else {}),
         **({"give_up_uses_attempt": True} if args.give_up_uses_attempt else {}),
         **({"fresh_attempts": True} if args.fresh_attempts else {}),
+        **({"trace": True} if args.trace else {}),
         **protocol_metadata(args.explain, args.min_moves_before_give_up),
         "single_attempt": args.single_attempt,
         "input_mode": args.input,
@@ -1309,6 +1315,7 @@ def main() -> None:
                         full_attempts=args.full_attempts,
                         give_up_uses_attempt=args.give_up_uses_attempt,
                         fresh_attempts=args.fresh_attempts,
+                        trace=args.trace,
                         explain=args.explain,
                         min_moves_before_give_up=args.min_moves_before_give_up,
                         observation_interval=args.observation_interval,

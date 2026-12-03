@@ -163,6 +163,7 @@ protocol stay unchanged.
 | `--give-up-uses-attempt` | A voluntary `give_up` uses one of `--max-attempts`, so giving up on the last attempt ends the run as a loss. Without it a give-up resets for free and only the total action budget ends the run. |
 | `--max-attempts N` | Attempts per level, passed through to the runner (runner default 1). |
 | `--fresh-attempts` | Every attempt is an independent sample: memory is cleared on reset, the PREVIOUS ATTEMPT line is dropped, and the prompt reads as a first attempt. Results still count attempts. Python runner only. |
+| `--trace` | Records every executed step in the level result (`result["trace"]`), with the grid cells it touched: the avatar or selected piece after the step, the cells the action named, and the cells whose contents changed. Prompts are unchanged. Python runner only. Feed the results to `heatmap.py`. |
 | `--fresh-attempts` | Every attempt is an independent sample: memory is cleared on reset, the PREVIOUS ATTEMPT line is dropped, and the prompt reads as a first attempt. Results still count attempts. |
 
 Result files get an `_explain` and/or `_minguK` suffix, and every result
@@ -342,3 +343,26 @@ The generated local report includes corpus identifiers and source metadata.
 Keep it with the run evidence. The public website accepts only its reviewed,
 checksum-pinned example-game report; it does not ingest local study reports.
 See `docs/public-releases.md` for the release boundary.
+
+## Move heatmaps
+
+Run with `--trace`, then draw where the agent went on each level:
+
+```bash
+python tools/benchmark/bench.py --trace --runner python ... --run-dir results/run/my_run
+python tools/benchmark/heatmap.py results/run/my_run --gold --out tmp/heatmaps
+```
+
+One PNG per model and level: the starting board, faded, with each cell
+coloured and numbered by how often the agent's steps touched it. `--gold`
+replays the level's gold path and draws it alongside on the same scale.
+
+| Option | Effect |
+|---|---|
+| `--count focus,targets,changed` | What a step counts: `focus` = the avatar's (or selected piece's) cell after the step, `targets` = cells the action named, `changed` = cells whose contents changed. Default `focus,targets`; a level where that gives nothing falls back to `changed`. |
+| `--level ID`, `--model TEXT` | Filter results (`--level` repeats). |
+| `--attempt N` | Only steps of attempt N. |
+| `--include-rejected` | Also count rejected steps. |
+| `--merge-models` | One map per level across every model. |
+
+Without `--out` only the text grids are printed.
