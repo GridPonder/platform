@@ -297,6 +297,20 @@ a bounded cross-level notebook derived from earlier gameplay. Anonymous cells
 continue to use the legacy anonymised prompt and never receive semantic stories
 or notebooks.
 
+Notebook reflection (protocol `reflection-v2`, recorded in each session file):
+
+- The reflection prompt states the 2,000-character limit. A longer note is sent
+  back once for a shorter rewrite. If the rewrite is still too long or cannot
+  be read, the longer note is cut at its last sentence end and the result
+  records `reflection.truncated`, `reflection.chars_written` and
+  `reflection.calls`.
+- Curriculum gameplay runs with the runner's `--trace` flag, so reflection sees
+  what happened in the level: each action, rejections with the reason the
+  model was shown, losses, resets, give-ups and the outcome. The record is at
+  most 6,000 characters, newest attempts first, and says what it left out.
+  The trace needs the Python runner; it is stored as `trace` in the result.
+- A session started under an older protocol refuses to resume.
+
 Inspect live action counters with `live_status.py`. Generate a local matched
 study analysis with:
 

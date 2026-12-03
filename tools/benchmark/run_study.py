@@ -281,8 +281,10 @@ def _merge_reflection_cost(
     reflection_cost = reflection.cost_usd
     result["gameplay_cost_usd"] = gameplay_cost
     result["reflection"] = reflection.public_metadata()
-    result["reflection_calls"] = 1
-    result["total_llm_calls"] = int(gameplay.get("llm_calls") or 0) + 1
+    result["reflection_calls"] = reflection.calls
+    result["total_llm_calls"] = (
+        int(gameplay.get("llm_calls") or 0) + reflection.calls
+    )
     if gameplay_cost is None or reflection_cost is None:
         result["cost_usd"] = None
     else:
@@ -377,6 +379,7 @@ def _run_episode_gameplay(
     args: argparse.Namespace,
     results_dir: Path,
     launch_session_id: str,
+    trace: bool = False,
 ) -> dict[str, Any]:
     role = episode.model_role
     authored_instruction = None if episode.anon else instruction
@@ -403,6 +406,7 @@ def _run_episode_gameplay(
         ),
         instruction_payload=authored_instruction,
         game_notebook=notebook,
+        trace=trace,
         result_context={
             **_episode_context(episode),
             "instruction_context_applied": authored_instruction is not None,
@@ -546,6 +550,7 @@ def _execute_curriculum(
                     args=args,
                     results_dir=results_dir,
                     launch_session_id=launch_session_id,
+                    trace=True,
                 )
             except Exception as exc:
                 error = _error_record(episode, exc, phase="gameplay")

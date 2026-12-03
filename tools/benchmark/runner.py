@@ -239,6 +239,14 @@ def main() -> None:
              "or --observation harness.",
     )
     parser.add_argument(
+        "--trace",
+        action="store_true",
+        default=False,
+        help="Also emit one 'trace' event per executed step (action, "
+             "rejection, loss, reset, give_up, end of run), as the agent saw "
+             "it. Off by default; other events are unchanged.",
+    )
+    parser.add_argument(
         "--observation",
         choices=["full", "harness"],
         default="full",
@@ -391,8 +399,39 @@ def main() -> None:
     submission_outcomes: list[str] = []
     observed_state = engine.state
     observed_total = 0
+    trace_on: bool = bool(args.trace)
+    trace_step = 0
 
     # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def trace_mark(entry: dict) -> None:
+        """Emit one trace entry (only under --trace). Entries describe what
+        the agent saw: submitted actions and the prompt's rejection text."""
+        if trace_on:
+            _out({"event": "trace", "attempt": attempt_number, **entry})
+
+    def trace_action(action_input: dict, result: str,
+                     detail: str | None = None) -> None:
+        nonlocal trace_step
+        if not trace_on:
+            return
+        trace_step += 1
+        entry: dict = {
+            "step": trace_step,
+            "action": {k: v for k, v in action_input.items() if k != "memory"},
+            "result": result,
+        }
+        if detail is not None:
+            entry["detail"] = detail
+        trace_mark(entry)
+
+    def trace_accepted(action_input: dict, result) -> None:
+        if engine.is_won:
+            trace_action(action_input, "won")
+        elif engine.is_lost:
+            trace_action(action_input, "lost", engine_loss_reason(result))
+        else:
+            trace_action(action_input, "accepted")
 
     def emit_state() -> None:
         nonlocal previous_attempt, observed_state, observed_total
@@ -529,6 +568,7 @@ def main() -> None:
     def do_reset(reason: str, loss_reason: str | None = None) -> None:
         nonlocal attempt_number, last_action, prev_board_text, prev_inventory, prev_status, seen_states
         nonlocal previous_attempt, last_rejected, last_action_label
+        trace_mark({"result": "reset", "reason": reason})
         engine.reset()
         submitted_actions.clear()
         submission_outcomes.clear()
@@ -579,9 +619,11 @@ def main() -> None:
         return result
 
     def won_event() -> dict:
+        trace_mark({"result": "end", "outcome": "won"})
         return _terminal("won")
 
     def lost_event(loss_reason: str) -> dict:
+        trace_mark({"result": "end", "outcome": "lost", "reason": loss_reason})
         return {**_terminal("lost"), "loss_reason": loss_reason}
 
     def engine_loss_reason(result) -> str:
@@ -628,6 +670,7 @@ def main() -> None:
         prev_board_text = None
         prev_inventory = None
         prev_status = None
+        trace_action(action_input, "rejected", last_rejected[1])
         _out({
             "event": "rejected",
             "action": action_input,
@@ -715,6 +758,7 @@ def main() -> None:
 
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
+                trace_action(inp, "give_up")
                 if single_attempt or (args.give_up_uses_attempt and attempt_number >= max_attempts):
                     _out(lost_event(_REASON_GIVE_UP))
                     break
@@ -770,6 +814,7 @@ def main() -> None:
             total_game_actions += 1
             total_now = total_game_actions + give_up_count
             record_state()
+            trace_accepted(inp, result)
 
             if engine.is_won:
                 _out(won_event())
@@ -809,6 +854,7 @@ def main() -> None:
 
             if action_id == "give_up":
                 consecutive_schema = consecutive_illegal = 0
+                trace_action(action_input, "give_up")
                 if (mode == "full" or single_attempt
                     or (args.give_up_uses_attempt and attempt_number >= max_attempts)):
                     _out(lost_event(_REASON_GIVE_UP))
@@ -858,6 +904,7 @@ def main() -> None:
             total_game_actions += 1
             total_now = total_game_actions + give_up_count
             record_state()
+            trace_accepted(action_input, result)
 
             if engine.is_won:
                 _out(won_event())

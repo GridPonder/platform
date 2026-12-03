@@ -189,6 +189,7 @@ def run_level(
     legend_seed: int = 0,
     legend_quiz: bool = False,
     anon_action_schema: bool = False,
+    trace: bool = False,
 ) -> dict[str, Any]:
     """Run one level with one model variant. Returns a result dict.
 
@@ -203,6 +204,8 @@ def run_level(
         instruction_payload: Optional authored instruction stream for study runs.
         game_notebook: Bounded cross-level notebook; ignored by legacy runs.
         result_context: Additional immutable study provenance copied to the result.
+        trace:           Record every executed step (Python runner only) and
+                         return it as result["trace"]. Prompts are unchanged.
     """
     if anon_action_schema and not anon:
         raise ValueError("--anon-action-schema requires --anon")
@@ -216,8 +219,10 @@ def run_level(
     validate_board_legend(board_legend, anon, no_rules, input_mode, runner)
     if legend_quiz and board_legend == "normal":
         raise ValueError("--legend-quiz requires a shown or hidden board legend")
+    if trace and runner == "dart":
+        raise ValueError("trace requires the Python runner")
     if (input_mode != "text" or no_rules or observation_interval > 1
-            or board_legend != "normal" or give_up_uses_attempt):
+            or board_legend != "normal" or give_up_uses_attempt or trace):
         use_python = True
     else:
         use_python = runner == "python" or (runner == "auto" and not RUNNER_BIN.exists())
@@ -278,6 +283,8 @@ def run_level(
         cmd += ["--legend-quiz"]
     if input_mode != "text":
         cmd += ["--input", input_mode]
+    if trace:
+        cmd += ["--trace"]
 
     connector = model.get("connector", "litellm")
     connector_model = model.get("model") or model.get("litellm_model")
@@ -304,6 +311,7 @@ def run_level(
     consecutive_timeouts = 0
     final_event: dict | None = None
     llm_log: list[dict] = []
+    trace_steps: list[dict] = []
     llm_attempts = 0
     last_call_latency_ms: float | None = None
     last_model_error_type: str | None = None
@@ -584,6 +592,11 @@ def run_level(
                     voluntary_resets += 1
                 report_progress("resetting", event=event)
 
+            elif etype == "trace":
+                trace_steps.append(
+                    {k: v for k, v in event.items() if k != "event"}
+                )
+
             elif etype in ("won", "lost"):
                 final_event = event
                 report_progress("finalizing", event=event)
@@ -675,6 +688,10 @@ def run_level(
         "cost_sources": sorted(cost_sources),
         "llm_log": llm_log,
     }
+    if trace:
+        result["trace"] = trace_steps
+        if final_event.get("loss_reason"):
+            result["loss_reason"] = final_event["loss_reason"]
     if instruction_payload is not None:
         result.update(
             {
