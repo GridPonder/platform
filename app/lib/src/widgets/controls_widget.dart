@@ -24,8 +24,10 @@ class ControlsWidget extends StatefulWidget {
   final GameDefinition game;
   final List<HintStatus> hintStatuses;
   /// If non-null, only these action IDs are currently applicable.
-  /// Others are rendered grayed out; parameterless commands are disabled.
+  /// Others are rendered grayed out.
   final Set<String>? availableActionIds;
+  /// Whether unavailable parameterless commands reject taps at the UI.
+  final bool disableUnavailableCommands;
   /// Entity kinds currently present anywhere on the board. An action whose
   /// `entityKind` requirement (see [ActionDef]) isn't met by this set is
   /// omitted entirely, not just grayed out — e.g. the excavator's drop
@@ -76,6 +78,7 @@ class ControlsWidget extends StatefulWidget {
     required this.game,
     this.hintStatuses = const [],
     this.availableActionIds,
+    this.disableUnavailableCommands = false,
     this.presentEntityKinds,
     this.hiddenActionIds,
     this.actionSprites,
@@ -281,7 +284,8 @@ class _ControlsWidgetState extends State<ControlsWidget> {
         icon: icon,
         image: widget.actionSprites?[actionDef.id],
         label: label,
-        onTap: widget.availableActionIds == null ||
+        onTap: !widget.disableUnavailableCommands ||
+                widget.availableActionIds == null ||
                 widget.availableActionIds!.contains(actionDef.id)
             ? () => widget.onAction(GameAction(actionDef.id, {}))
             : null,

@@ -6,6 +6,8 @@ from .._game_def import GameDef
 from .._models import Entity, GameState, Pos
 from ._base import GameSystem, config_list
 
+_CARGO_PARAMS = "__rigid_pivot_cargo_params"
+
 
 def _sign(v: int) -> int:
     return 1 if v > 0 else (-1 if v < 0 else 0)
@@ -153,7 +155,10 @@ class RigidPivotSystem(GameSystem):
                 if loaded_tip_kind not in game.entity_kinds:
                     return [ev.action_vetoed()]
                 obstacle_layer.set(tip_pos, None)
-                actor_layer.set(tip_pos, Entity(loaded_tip_kind))
+                next_params = dict(tip_ent.params)
+                if obj.params:
+                    next_params[_CARGO_PARAMS] = dict(obj.params)
+                actor_layer.set(tip_pos, Entity(loaded_tip_kind, next_params))
                 return [] if self._settle_key_gates(state, game) else [ev.action_vetoed()]
             else:
                 ground_at_tip = ground_layer.get(tip_pos) if ground_layer else None
@@ -163,8 +168,12 @@ class RigidPivotSystem(GameSystem):
                     return [ev.action_vetoed()]
                 if core_kind not in game.entity_kinds:
                     return [ev.action_vetoed()]
-                obstacle_layer.set(tip_pos, Entity(core_kind))
-                actor_layer.set(tip_pos, Entity(tip_kind))
+                tip_params = dict(tip_ent.params)
+                cargo_params = tip_params.pop(_CARGO_PARAMS, {})
+                obstacle_layer.set(tip_pos, Entity(
+                    core_kind, dict(cargo_params) if isinstance(cargo_params, dict) else {},
+                ))
+                actor_layer.set(tip_pos, Entity(tip_kind, tip_params))
                 return [] if self._settle_key_gates(state, game) else [ev.action_vetoed()]
 
         if action_id == swap_act:
@@ -183,6 +192,9 @@ class RigidPivotSystem(GameSystem):
         dx = tip_pos.x - anchor_pos.x
         dy = tip_pos.y - anchor_pos.y
 
+        if dx and dy:
+            return [ev.action_vetoed()]
+
         if action_id == len_act:
             ground_at_anchor = ground_layer.get(anchor_pos) if ground_layer else None
             is_pad3 = _has_any_tag(ground_at_anchor, length_pad3_tags)
@@ -196,7 +208,8 @@ class RigidPivotSystem(GameSystem):
                 new_len = extended_len if cur_len == 1 else 1
             ux, uy = _sign(dx), _sign(dy)
             new_tip = Pos(anchor_pos.x + ux * new_len, anchor_pos.y + uy * new_len)
-            if not state.board.is_in_bounds(new_tip):
+            if (new_len < 1 or not state.board.is_in_bounds(new_tip)
+                    or (new_tip != tip_pos and actor_layer.get(new_tip) is not None)):
                 return [ev.action_vetoed()]
             if obstacle_layer is not None:
                 for step in range(cur_len + 1, new_len + 1):
@@ -215,7 +228,7 @@ class RigidPivotSystem(GameSystem):
         is_cw = action_id == pivot_cw
         ndx, ndy = (-dy, dx) if is_cw else (dy, -dx)
         new_tip = Pos(anchor_pos.x + ndx, anchor_pos.y + ndy)
-        if not state.board.is_in_bounds(new_tip):
+        if not state.board.is_in_bounds(new_tip) or actor_layer.get(new_tip) is not None:
             return [ev.action_vetoed()]
 
         events = []
@@ -274,6 +287,8 @@ class RigidPivotSystem(GameSystem):
                         return [ev.action_vetoed()]
 
             # Tangential push if landing on pushable
+            push_dest = None
+            fills_ground = False
             if _has_any_tag(obs_dest, pushable_tags):
                 if is_loaded:
                     return [ev.action_vetoed()]
@@ -281,21 +296,20 @@ class RigidPivotSystem(GameSystem):
                 if not state.board.is_in_bounds(push_dest) or push_dest == anchor_pos:
                     return [ev.action_vetoed()]
                 obs_beyond = obstacle_layer.get(push_dest)
-                if config.get("keyGateLinks") and obs_beyond is not None and obs_beyond.kind == config.get("keyGateOpenKind", "gate_open"):
+                if (_has_any_tag(obs_beyond, blocked_tags)
+                        or _has_any_tag(obs_beyond, pushable_tags)
+                        or (config.get("keyGateLinks") and obs_beyond is not None
+                            and obs_beyond.kind == config.get("keyGateOpenKind", "gate_open"))):
                     return [ev.action_vetoed()]
-                if _has_any_tag(obs_beyond, blocked_tags) or _has_any_tag(obs_beyond, pushable_tags):
-                    return [ev.action_vetoed()]
-                obstacle_layer.set(new_tip, None)
                 ground_beyond = ground_layer.get(push_dest) if ground_layer else None
-                if (
+                fills_ground = (
                     ground_layer is not None
                     and _has_any_tag(ground_beyond, fill_target_tags)
                     and isinstance(fill_result_kind, str)
                     and fill_result_kind in game.entity_kinds
-                ):
-                    ground_layer.set(push_dest, Entity(fill_result_kind))
-                else:
-                    obstacle_layer.set(push_dest, obs_dest)
+                )
+                if obs_beyond is not None and not fills_ground:
+                    return [ev.action_vetoed()]
 
             # Rotate synced (+90) and reverse (-90) gate arms
             def _plan_rot(post_k: str, arm_k: str, cw_flag: bool):
@@ -318,7 +332,8 @@ class RigidPivotSystem(GameSystem):
                         if rotating_contact(arm_ent, new_arm, arm_from=arm_pos, arm_pivot=post_pos):
                             return []
                         return None
-                    obs_arm = obstacle_layer.get(new_arm)
+                    obs_arm = (obs_dest if new_arm == push_dest and not fills_ground
+                               else obstacle_layer.get(new_arm))
                     if config.get('rotatingArmsConsumePushables') is True and _has_any_tag(obs_arm, pushable_tags):
                         moves.append((arm_pos, new_arm, None))
                         continue
@@ -330,18 +345,31 @@ class RigidPivotSystem(GameSystem):
             sync_moves = _plan_rot(sync_post_kind, sync_arm_kind, is_cw)
             if sync_moves is None:
                 return [ev.action_vetoed()]
+            if contact_event is not None:
+                return [contact_event]
             rev_moves = _plan_rot(rev_post_kind, rev_arm_kind, not is_cw)
             if rev_moves is None:
                 return [ev.action_vetoed()]
 
             if contact_event is not None:
                 return [contact_event]
-            if config.get('rotatingContactVariable') and state.variables.get(config['rotatingContactVariable']) == 1:
-                return []
+            moves = sync_moves + rev_moves
+            sources = {old_p for old_p, _, _ in moves}
+            if len(sources) != len(moves) or len({new_p for _, new_p, _ in moves}) != len(moves):
+                return [ev.action_vetoed()]
+            if any(obstacle_layer.get(new_p) is not None and new_p not in sources
+                   and ent is not None for _, new_p, ent in moves):
+                return [ev.action_vetoed()]
 
-            for old_p, _, _ in sync_moves + rev_moves:
+            if push_dest is not None:
+                obstacle_layer.set(new_tip, None)
+                if fills_ground:
+                    ground_layer.set(push_dest, Entity(fill_result_kind))
+                else:
+                    obstacle_layer.set(push_dest, obs_dest)
+            for old_p, _, _ in moves:
                 obstacle_layer.set(old_p, None)
-            for _, new_p, ent in sync_moves + rev_moves:
+            for _, new_p, ent in moves:
                 obstacle_layer.set(new_p, ent)
                 if ent is None:
                     events.append({"type": "rotating_arm_crate_impact", "position": new_p})

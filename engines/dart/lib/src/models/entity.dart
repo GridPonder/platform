@@ -211,9 +211,21 @@ class EntityInstance {
   bool _mapsEqual(Map a, Map b) {
     if (a.length != b.length) return false;
     for (final k in a.keys) {
-      if (a[k] != b[k]) return false;
+      if (!b.containsKey(k) || !_valuesEqual(a[k], b[k])) return false;
     }
     return true;
+  }
+
+  bool _valuesEqual(Object? a, Object? b) {
+    if (a is Map && b is Map) return _mapsEqual(a, b);
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_valuesEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
   }
 
   @override

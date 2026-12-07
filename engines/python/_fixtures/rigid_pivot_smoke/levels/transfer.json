@@ -1,0 +1,70 @@
+{
+  "id": "transfer",
+  "board": {
+    "size": [8, 4],
+    "layers": {
+      "ground": {
+        "format": "sparse",
+        "entries": [
+          {"position": [2, 2], "kind": "pad"},
+          {"position": [1, 3], "kind": "chasm"}
+        ]
+      },
+      "objects": [
+        ["gate_open", null, null, null, null, null, null, null],
+        [null, null, null, null, null, "sync_post", "sync_arm", null],
+        [null, null, null, null, "core", null, "rev_post", null],
+        [null, "core", "crate", null, null, null, "rev_arm", null]
+      ],
+      "actors": {
+        "format": "sparse",
+        "entries": [
+          {"position": [2, 2], "kind": "anchor"},
+          {"position": [3, 2], "kind": "tip"}
+        ]
+      }
+    }
+  },
+  "state": {"avatar": {"enabled": false}},
+  "goals": [
+    {
+      "id": "target",
+      "type": "board_match",
+      "config": {
+        "matchMode": "exact_non_null",
+        "targetLayers": {
+          "ground": [
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, "bridge", null, null, null, null, null, null]
+          ],
+          "objects": [
+            ["gate_closed", null, "core", null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, "sync_arm", null, "rev_arm"],
+            [null, "core", null, null, null, null, null, null]
+          ],
+          "actors": [
+            [null, null, null, null, null, null, null, null],
+            [null, null, null, null, null, null, null, null],
+            [null, null, "tip", null, null, null, null, null],
+            [null, null, "anchor", null, null, null, null, null]
+          ]
+        }
+      }
+    }
+  ],
+  "solution": {
+    "goldPath": [
+      {"action": "toggle_length"},
+      {"action": "grab_drop"},
+      {"action": "pivot_ccw"},
+      {"action": "grab_drop"},
+      {"action": "pivot_cw"},
+      {"action": "toggle_length"},
+      {"action": "pivot_cw"},
+      {"action": "swap_ends"}
+    ]
+  }
+}

@@ -59,6 +59,48 @@ GameDefinition _makeGame({List<int>? keyGate}) {
 }
 
 void main() {
+  test('nonterminal contact leaves the crate in place and allows the next pivot',
+      () {
+    final game = _makeGame();
+    game.systems.first.config['rotatingContactVariable'] = 'contact';
+    final level = LevelDefinition.fromJson({
+      'id': 'contact_then_clear',
+      'board': {
+        'size': [6, 5],
+        'layers': {
+          'actors': {
+            'format': 'sparse',
+            'entries': [
+              {'position': [2, 2], 'kind': 'anchor'},
+              {'position': [3, 2], 'kind': 'tip'},
+            ],
+          },
+          'objects': {
+            'format': 'sparse',
+            'entries': [
+              {'position': [2, 3], 'kind': 'crate'},
+              {'position': [1, 2], 'kind': 'sync_post'},
+              {'position': [1, 1], 'kind': 'sync_arm'},
+            ],
+          },
+        },
+      },
+      'goals': [],
+    }, game.layers);
+    final engine = TurnEngine(game, level);
+
+    expect(engine.executeTurn(const GameAction('pivot_cw')).accepted, isTrue);
+    expect(engine.state.variables['contact'], 1);
+    expect(engine.state.board.getEntity('objects', const Position(2, 3))?.kind,
+        'crate');
+    expect(engine.state.board.getEntity('actors', const Position(3, 2))?.kind,
+        'tip');
+
+    expect(engine.executeTurn(const GameAction('pivot_ccw')).accepted, isTrue);
+    expect(engine.state.board.getEntity('actors', const Position(2, 1))?.kind,
+        'tip');
+  });
+
   test('a rotating arm can consume a pushable when enabled', () {
     const crate = Position(1, 2);
     const arm = Position(2, 1);
@@ -438,5 +480,51 @@ void main() {
       'loseConditions': [{'type': 'variable_threshold', 'config': {'variable': 'alarm', 'target': 1, 'comparison': 'gte'}}],
     }, game.layers));
     expect(engSpan.state.variables['alarm'], 0);
+  });
+
+  test('carry hides internal cargo params in text renderer and preserves equality', () {
+    final game = _makeGame();
+    TurnEngine makeEngine(String? label) {
+      final entry = <String, dynamic>{'position': [2, 1], 'kind': 'core'};
+      if (label != null) entry['label'] = label;
+      return TurnEngine(game, LevelDefinition.fromJson({
+        'id': 'cargo_render_$label',
+        'board': {
+          'size': [4, 4],
+          'layers': {
+            'objects': {'format': 'sparse', 'entries': [entry]},
+            'actors': {'format': 'sparse', 'entries': [
+              {'position': [1, 1], 'kind': 'anchor'},
+              {'position': [2, 1], 'kind': 'tip'},
+            ]},
+          },
+        },
+        'state': <String, dynamic>{},
+        'goals': [],
+      }, game.layers));
+    }
+
+    final plain = makeEngine(null);
+    expect(plain.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    expect(plain.state.board.getEntity('actors', const Position(2, 1))?.params, isEmpty);
+    expect(TextRenderer.render(plain.state, game), isNot(contains('__rigid_pivot_cargo_params')));
+
+    final a1 = makeEngine('alpha');
+    final a2 = makeEngine('alpha');
+    final b1 = makeEngine('beta');
+    expect(a1.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    expect(a2.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    expect(b1.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    expect(
+      a1.state.board.getEntity('actors', const Position(2, 1)),
+      equals(a2.state.board.getEntity('actors', const Position(2, 1))),
+    );
+    expect(
+      a1.state.board.getEntity('actors', const Position(2, 1)),
+      isNot(equals(b1.state.board.getEntity('actors', const Position(2, 1)))),
+    );
+    expect(TextRenderer.render(a1.state, game), isNot(contains('__rigid_pivot_cargo_params')));
+    expect(a1.executeTurn(const GameAction('grab_drop')).accepted, isTrue);
+    expect(a1.state.board.getEntity('objects', const Position(2, 1))?.params['label'], 'alpha');
   });
 }

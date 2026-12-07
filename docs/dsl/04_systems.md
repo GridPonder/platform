@@ -2761,16 +2761,72 @@ lights, edge connections, undo and stage allowances retain their existing rules.
 | Routed Motion | `routed_motion` | `npc_resolution` | (automatic once per accepted turn) |
 | Turn Cycle | `turn_cycle` | `action_resolution` + `npc_resolution` | configured accepted actions |
 | Fill Spill | `fill_spill` | `action_resolution` (gates) + `npc_resolution` (settle) | `move` into a gate or running siphon; water settles every turn and at load |
-| Rigid Pivot | `rigid_pivot` | `action_resolution` | `pivot_cw`, `pivot_ccw`, `swap_ends`, `toggle_length` |
+| Rigid Pivot | `rigid_pivot` | `action_resolution` | `pivot_cw`, `pivot_ccw`, `swap_ends`, `toggle_length`, `grab_drop` |
+
+### Rigid Pivot
+
+Place one anchor and one tip on the actor layer in the same row or column.
+The arm is the implied straight segment between them. Each pivot holds the
+anchor fixed and turns the tip by 90 degrees at its current length. The
+destination must be in bounds and clear of blocking obstacles. Blocking and
+pushable obstacles also stop the pivot inside the rectangle bounded by the
+anchor and the old and new tip positions, excluding those three positions.
+
+- `swap_ends` exchanges the endpoints when the tip is unloaded and stands on
+  ground that permits anchoring.
+- `toggle_length` works when the anchor is on a length pad. A regular pad
+  extends length one to `extendedLength` and retracts other lengths to one.
+  A three-cell pad toggles between one and three and takes precedence when
+  both tags match. The new tip must be in bounds. Blocking and pushable
+  obstacles at the new tip or in newly reached cells prevent the change.
+- `grab_drop` picks up a carryable object at the tip from the obstacle layer
+  and changes the tip to its loaded kind. Using the action again puts the
+  object back at the tip if the obstacle cell is empty and its ground permits
+  anchoring. Carrying and dropping preserve the object's parameters. A loaded
+  tip can pivot and change length. It cannot push a crate
+  or pivot onto another carryable object.
+- An unloaded tip that pivots onto a pushable object pushes it one cell
+  tangentially in the direction of rotation. The push must stay in bounds
+  and avoid the anchor, blocking obstacles, and other pushables. The destination
+  must be empty on the obstacle layer for a push that leaves the crate in play.
+  An object with a blocking tag stops the pivot even if it is pushable. If the push
+  destination has a fill tag and the result kind exists, the object is
+  consumed and the ground there becomes the result kind.
+- A rotating arm on the obstacle layer pairs with a matching cardinally
+  adjacent post. Give each arm a single matching neighbor. Synced arms turn
+  with each player pivot, reverse arms turn in the opposite direction, and
+  posts stay fixed. An arm without a matching neighbor stays in place. A
+  destination outside the board, on a player endpoint, or occupied by a
+  different obstacle kind normally vetoes the pivot. Rotating arms cannot
+  share a destination. The tip's destination must be empty on the actor layer
+  whenever it moves to a different cell.
+
+Declare the actions the level uses as parameterless commands. These fields
+belong in the system's `config` object.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `actorLayer`, `obstacleLayer`, `groundLayer` | `actors`, `objects`, `ground` | Layers for endpoints, obstacles and carryables, and terrain respectively. |
+| `anchorKind`, `tipKind`, `loadedTipKind`, `coreKind` | `anchor`, `tip`, `tip_loaded`, `core` | Entity kinds for the fixed endpoint, free endpoint, loaded tip, and carryable object. |
+| `pivotCwAction`, `pivotCcwAction`, `swapAction`, `toggleLengthAction`, `carryAction` | `pivot_cw`, `pivot_ccw`, `swap_ends`, `toggle_length`, `grab_drop` | Action IDs for the five commands. |
+| `blockedByTags`, `pushableTags` | `["solid"]`, `["pushable"]` | Obstacle tags for blocking and pushing. |
+| `noAnchorTags` | `["chasm"]` | Ground tags that prohibit anchoring or dropping a carried object. |
+| `lengthPadTags`, `lengthPad3Tags`, `extendedLength` | `["length_pad"]`, `["length_pad_3"]`, `2` | Regular and three-cell ground pad tags, and the regular pad's positive extended length in cells. |
+| `fillTargetTags`, `fillResultKind` | `["chasm"]`, `bridge` | Ground tags that accept a pushed object and the replacement ground kind. |
+| `syncPostKind`, `syncArmKind` | `sync_post`, `sync_arm` | Post and arm kinds for same-direction rotation. |
+| `reversePostKind`, `reverseArmKind` | `rev_post`, `rev_arm` | Post and arm kinds for opposite-direction rotation. |
 
 Optional `rigid_pivot.keyGateLinks` is a list of `{socket: [x,y], cells: [[x,y], ...]}`
 bindings. A configured `coreKind` entity resting on the socket opens every linked
 cell; taking it closes them. `keyGateClosedKind` and `keyGateOpenKind` name the
-solid and passable entity variants. Linked cells must contain one of these kinds.
+solid and passable entity variants (defaults `gate_closed` and `gate_open`).
+Give the closed kind a blocking tag. Linked cells must contain one of these kinds.
 Their other instance parameters are preserved. Gate state settles at load and
 after carry/drop. A pickup that would close a gate onto either endpoint or the
 current arm segment is rejected transactionally, spending no move. Pushes cannot
 overwrite an open gate frame. Empty links preserve ordinary pivot behavior.
+In the Flutter app, `keySocketKind` (default `key_socket`) selects the marker
+kind for socket indicators. The engine uses the link's socket coordinates.
 
 Optional `rigid_pivot.unsafeAnchorVariable` changes a swap onto `noAnchorTags`
 ground from a veto into an accepted placement that writes `1` to the named
@@ -2790,17 +2846,19 @@ contact with a linked rotating arm sets the named variable to `1` and emits
 `impactPosition`. The event's `motions` list describes the swings into
 the collision using `layer`, `from`, `to`, and `pivot` fields. Pair the
 variable with a `variable_threshold` lose condition to make the impact terminal.
+The contact leaves the board in place. A later clear pivot can move the arm
+even if the contact variable still holds `1`.
 
 Optional `rigid_pivot.rotatingArmsConsumePushables` removes the rotating arm
 and the pushable object when the arm rotates into its cell. The fixed post
 stays in place. The pivot emits `rotating_arm_crate_impact` at the impact cell.
 Contact with an actor endpoint retains its normal behavior.
 
-Optional `rigid_pivot.hazardTags` and `hazardVariable` derive the number of arm
-endpoints resting on ground with any configured tag. Both ordinary and loaded
-tips count. Pair the variable with a `variable_threshold` lose condition to
-make contact terminal. Only settled endpoints count; spanning or sweeping over
-tagged ground does not. Omitting either field preserves existing behavior.
+Set `hazardTags` (a list of ground tags) and `hazardVariable` (a variable name)
+to count actors resting on matching ground when state is derived. By default
+the system counts the configured anchor, tip, and loaded tip kinds. A nonempty
+`hazardActorKinds` list replaces that set. Use a `variable_threshold` lose
+condition to make contact terminal. The count checks settled actor positions.
 
 **Demoted to rule recipes** (see [05_rules.md §9](05_rules.md)): single-slot inventory, consumable interactions, liquid transitions. These use the standard event–condition–effect primitives and no longer require dedicated engine systems.
 

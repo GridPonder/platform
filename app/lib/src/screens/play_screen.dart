@@ -168,6 +168,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   List<CascadeTransferFeedback> _cascadeTransfers = const [];
   int _cascadePulseId = 0;
   bool _animating = false;
+  AnimationController? _rotatingContactController;
   bool _resetRequested = false;
   bool _replaying = false;
   int _replayGeneration = 0;
@@ -274,6 +275,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     _trackLevelExit();
     _hintRefreshTimer?.cancel();
     _agentSub?.cancel();
+    _rotatingContactController?.dispose();
+    _rotatingContactController = null;
     _movingSprites.dispose();
     _movingMultiCellObjects.dispose();
     _avatarMotion.dispose();
@@ -2260,6 +2263,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 220),
     );
+    _rotatingContactController = controller;
     void emit() {
       final progress = Curves.easeIn.transform(controller.value);
       _movingSprites.value = [
@@ -2284,7 +2288,10 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     } on TickerCanceled {
       return;
     } finally {
-      controller.dispose();
+      if (identical(_rotatingContactController, controller)) {
+        _rotatingContactController = null;
+        controller.dispose();
+      }
     }
     if (!mounted) return;
     final landed = _engine.state.copy();
@@ -2476,9 +2483,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       widget.packService.game.actions.any((a) => a.id == 'diagonal_swap');
 
   SystemDef? get _individualActorSystem {
-    final effectiveGame = widget.packService.game.withSystemOverrides(
-      _levelDef.systemOverrides,
-    );
+    final effectiveGame = _effectiveGame;
     for (final system in effectiveGame.systems) {
       if (system.type == 'individual_actors' && system.enabled) return system;
     }
@@ -2539,12 +2544,16 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       ) ??
       false;
 
-  bool get _hasRigidPivot => widget.packService.game.systems.any(
+  GameDefinition get _effectiveGame =>
+      widget.packService.game.withSystemOverrides(_levelDef.systemOverrides);
+
+  bool get _hasRigidPivot => _effectiveGame.systems.any(
     (system) => system.enabled && system.type == 'rigid_pivot',
   );
 
   Set<String>? _availableActions(LevelState state) {
     if (_hasRigidPivot) {
+      if (widget.packService.game.ui.restrictedInformation) return null;
       return {
         for (final action in widget.packService.game.actions)
           if (action.params.isEmpty &&
@@ -3571,9 +3580,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
 
     final state = _preAnimState ?? _engine.state;
     final levelId = _currentEntry.ref!;
-    final effectiveGame = widget.packService.game.withSystemOverrides(
-      _levelDef.systemOverrides,
-    );
+    final effectiveGame = _effectiveGame;
     final placementSystem = effectiveGame.systems
         .where((s) => s.enabled && s.type == 'tile_placement')
         .firstOrNull;
@@ -3822,7 +3829,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                             board: BoardRenderer(
                               key: _boardKey,
                               state: state,
-                              game: widget.packService.game,
+                              game: effectiveGame,
                               packService: widget.packService,
                               history: _engine.history,
                             ),
@@ -3846,7 +3853,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                               // on navigation.
                               key: _moveActionNeedsPosition ? _boardKey : null,
                               state: state,
-                              game: widget.packService.game,
+                              game: effectiveGame,
                               packService: widget.packService,
                               animationOverlays: _animOverlays,
                               actorFacingAt: _actorFacingAt,

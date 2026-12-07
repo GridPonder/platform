@@ -10,6 +10,8 @@ import '../models/position.dart';
 
 int _sign(int v) => v > 0 ? 1 : (v < 0 ? -1 : 0);
 
+const _cargoParams = '__rigid_pivot_cargo_params';
+
 /// Generic 2-node hinged arm with swept-quadrant collision, end swapping,
 /// length toggling (2 and 3), tangential crate pushing, core carry/drop,
 /// and synced/reverse rotating gate arms.
@@ -228,7 +230,11 @@ class RigidPivotSystem extends GameSystem {
           return [GameEvent.actionVetoed()];
         }
         obstacleLayer.setAt(tipPos, null);
-        actorLayer.setAt(tipPos, EntityInstance(loadedTipKind));
+        final nextParams = Map<String, dynamic>.of(tipEnt.params);
+        if (obj.params.isNotEmpty) {
+          nextParams[_cargoParams] = Map<String, dynamic>.of(obj.params);
+        }
+        actorLayer.setAt(tipPos, EntityInstance(loadedTipKind, nextParams));
         return _settleKeyGates(state, game)
             ? const []
             : [GameEvent.actionVetoed()];
@@ -243,8 +249,14 @@ class RigidPivotSystem extends GameSystem {
         if (!game.entityKinds.containsKey(coreKind)) {
           return [GameEvent.actionVetoed()];
         }
-        obstacleLayer.setAt(tipPos, EntityInstance(coreKind));
-        actorLayer.setAt(tipPos, EntityInstance(tipKind));
+        final tipParams = Map<String, dynamic>.of(tipEnt.params);
+        final cargoParams = tipParams.remove(_cargoParams);
+        obstacleLayer.setAt(
+          tipPos,
+          EntityInstance(coreKind,
+              cargoParams is Map ? Map<String, dynamic>.from(cargoParams) : {}),
+        );
+        actorLayer.setAt(tipPos, EntityInstance(tipKind, tipParams));
         return _settleKeyGates(state, game)
             ? const []
             : [GameEvent.actionVetoed()];
@@ -268,6 +280,7 @@ class RigidPivotSystem extends GameSystem {
 
     final dx = tipPos.x - anchorPos.x;
     final dy = tipPos.y - anchorPos.y;
+    if (dx != 0 && dy != 0) return [GameEvent.actionVetoed()];
 
     if (actionId == lenAct) {
       final groundAtAnchor = groundLayer?.getAt(anchorPos);
@@ -283,7 +296,9 @@ class RigidPivotSystem extends GameSystem {
       final uy = _sign(dy);
       final newTip =
           Position(anchorPos.x + ux * newLen, anchorPos.y + uy * newLen);
-      if (!state.board.isInBounds(newTip)) {
+      if (newLen < 1 ||
+          !state.board.isInBounds(newTip) ||
+          (newTip != tipPos && actorLayer.getAt(newTip) != null)) {
         return [GameEvent.actionVetoed()];
       }
       if (obstacleLayer != null) {
@@ -313,7 +328,7 @@ class RigidPivotSystem extends GameSystem {
     final ndx = isCw ? -dy : dy;
     final ndy = isCw ? dx : -dx;
     final newTip = Position(anchorPos.x + ndx, anchorPos.y + ndy);
-    if (!state.board.isInBounds(newTip)) {
+    if (!state.board.isInBounds(newTip) || actorLayer.getAt(newTip) != null) {
       return [GameEvent.actionVetoed()];
     }
 
@@ -385,30 +400,26 @@ class RigidPivotSystem extends GameSystem {
       }
 
       // Tangential push if landing on pushable
+      Position? pushDest;
+      var fillsGround = false;
       if (hasAnyTag(obsDest, pushableTags)) {
         if (isLoaded) return [GameEvent.actionVetoed()];
-        final pushDest = Position(newTip.x - _sign(dx), newTip.y - _sign(dy));
+        pushDest = Position(newTip.x - _sign(dx), newTip.y - _sign(dy));
         if (!state.board.isInBounds(pushDest) || pushDest == anchorPos) {
           return [GameEvent.actionVetoed()];
         }
         final obsBeyond = obstacleLayer.getAt(pushDest);
-        if ((config['keyGateLinks'] as List? ?? const []).isNotEmpty &&
-            obsBeyond?.kind == (config['keyGateOpenKind'] ?? 'gate_open')) {
-          return [GameEvent.actionVetoed()];
-        }
-        if (hasAnyTag(obsBeyond, blockedTags) ||
+        final isOpenGate = (config['keyGateLinks'] as List? ?? const []).isNotEmpty &&
+            obsBeyond?.kind == (config['keyGateOpenKind'] ?? 'gate_open');
+        if (isOpenGate || hasAnyTag(obsBeyond, blockedTags) ||
             hasAnyTag(obsBeyond, pushableTags)) {
           return [GameEvent.actionVetoed()];
         }
-        obstacleLayer.setAt(newTip, null);
         final groundBeyond = groundLayer?.getAt(pushDest);
-        if (groundLayer != null &&
+        fillsGround = groundLayer != null &&
             hasAnyTag(groundBeyond, fillTargetTags) &&
-            game.entityKinds.containsKey(fillResultKind)) {
-          groundLayer.setAt(pushDest, EntityInstance(fillResultKind));
-        } else {
-          obstacleLayer.setAt(pushDest, obsDest);
-        }
+            game.entityKinds.containsKey(fillResultKind);
+        if (obsBeyond != null && !fillsGround) return [GameEvent.actionVetoed()];
       }
 
       List<(Position, Position, EntityInstance?)>? planRot(
@@ -444,7 +455,9 @@ class RigidPivotSystem extends GameSystem {
             }
             return null;
           }
-          final obsArm = obstacleLayer.getAt(newArm);
+          final obsArm = newArm == pushDest && !fillsGround
+              ? obsDest
+              : obstacleLayer.getAt(newArm);
           if (config['rotatingArmsConsumePushables'] == true &&
               hasAnyTag(obsArm, pushableTags)) {
             moves.add((armPos, newArm, null));
@@ -458,19 +471,36 @@ class RigidPivotSystem extends GameSystem {
 
       final syncMoves = planRot(syncPostKind, syncArmKind, isCw);
       if (syncMoves == null) return [GameEvent.actionVetoed()];
+      if (contactEvent != null) return [contactEvent!];
       final revMoves = planRot(revPostKind, revArmKind, !isCw);
       if (revMoves == null) return [GameEvent.actionVetoed()];
 
       if (contactEvent != null) return [contactEvent!];
-      if (config['rotatingContactVariable'] is String &&
-          state.variables[config['rotatingContactVariable']] == 1) {
-        return const [];
+      final moves = [...syncMoves, ...revMoves];
+      final sources = {for (final (oldP, _, _) in moves) oldP};
+      final destinations = {for (final (_, newP, _) in moves) newP};
+      if (sources.length != moves.length || destinations.length != moves.length) {
+        return [GameEvent.actionVetoed()];
+      }
+      for (final (_, newP, ent) in moves) {
+        if (ent != null && obstacleLayer.getAt(newP) != null &&
+            !sources.contains(newP)) {
+          return [GameEvent.actionVetoed()];
+        }
       }
 
-      for (final (oldP, _, _) in [...syncMoves, ...revMoves]) {
+      if (pushDest != null) {
+        obstacleLayer.setAt(newTip, null);
+        if (fillsGround) {
+          groundLayer!.setAt(pushDest, EntityInstance(fillResultKind));
+        } else {
+          obstacleLayer.setAt(pushDest, obsDest);
+        }
+      }
+      for (final (oldP, _, _) in moves) {
         obstacleLayer.setAt(oldP, null);
       }
-      for (final (_, newP, ent) in [...syncMoves, ...revMoves]) {
+      for (final (_, newP, ent) in moves) {
         obstacleLayer.setAt(newP, ent);
         if (ent == null) {
           events.add(GameEvent('rotating_arm_crate_impact', {'position': newP}));

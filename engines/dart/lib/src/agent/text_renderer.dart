@@ -514,7 +514,9 @@ class TextRenderer {
         if (entity.params.isEmpty) continue;
         final kindDef = game.entityKinds[entity.kind];
         final symbolParam = kindDef?.symbolParam;
-        final keys = entity.params.keys.where((k) => k != symbolParam).toList()
+        final keys = entity.params.keys
+            .where((k) => k != symbolParam && !k.startsWith('__'))
+            .toList()
           ..sort();
         if (keys.isEmpty) continue;
         final name = kindSymbolOverrides != null

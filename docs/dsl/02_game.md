@@ -235,7 +235,7 @@ Defines all entity types used by this game. Levels reference kinds by their key 
 | `animations` | object | no | Named animation sequences for this entity. See [Animations](#animations). |
 | `motion` | object | no | Motion timings used by the renderer when this kind appears in a motion event (`tile_moved`, `tiles_merged` with sources, etc.). See [Motion](#motion). Optional — engine has sensible defaults. |
 | `outline` | object | no | Render hint: stroke a visible border along the perimeter of every contiguous region of cells of this kind. See [Outline](#outline). Pure render hint — no engine impact. |
-| `display` | object | no | Procedural render block consulted when no `sprite` is supplied (or the asset fails to load). See [Display](#display). |
+| `display` | object | no | Rendering options for procedural visuals, sprite overrides, and overlays. See [Display](#display). |
 | `groundBeneath` | boolean | no | Render hint: paint this layer's default kind's sprite underneath this entity before drawing its own sprite/display, so any transparent pixels show that terrain texture instead of bare canvas. For a solid ground-layer kind that replaces the default terrain outright (a wall, a placed reflector) rather than sitting on an object layer above it, this is what makes it read as "sitting on" the floor instead of floating on nothing. (Equivalent to, and checked alongside, the older `display: {"groundBeneath": true}` nested form — this top-level field is what a `sprite`-only kind with no `display` block needs.) Pure render hint — no engine impact. |
 | `render` | object | no | Additional rendering hints (opacity, tint). |
 
@@ -362,7 +362,15 @@ Pure render hint: no engine logic, no events, no Python solver impact. Implement
 
 ### Display
 
-A `display` block on an entity kind tells the renderer how to draw the entity procedurally when no `sprite` is supplied (or the sprite asset fails to load). Lets a pack express "render this as a rounded coloured tile" or "render this as a 🥕" without the renderer having to recognise the entity-kind name.
+A `display` block on an entity kind can provide a procedural visual when no
+`sprite` is supplied or the sprite asset fails to load.
+
+In the Flutter app, `display.spriteWhenOnTag` can override the normal sprite
+with a map of entity tags to sprite asset paths. The renderer scans the board
+layers in order at the rendered cell, including the entity's own layer. It
+uses the first matching layer and the first matching tag in map order. With
+no match, the renderer uses its normal sprite selection. This field affects
+only presentation.
 
 ```json
 "cell_red": {

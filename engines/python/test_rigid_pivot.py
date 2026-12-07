@@ -58,6 +58,64 @@ def _make_game() -> GameDef:
 
 
 class TestRigidPivot(unittest.TestCase):
+    def test_pivot_cannot_overwrite_an_actor_or_carryable(self):
+        game = _make_game()
+        game.entity_kinds.update({
+            "other_actor": {"layer": "actors", "tags": []},
+            "core": {"layer": "objects", "tags": []},
+        })
+        for layer, entries in (
+            ("actors", [{"position": [2, 2], "kind": "other_actor"}]),
+            ("objects", [{"position": [2, 2], "kind": "crate"},
+                         {"position": [1, 2], "kind": "core"}]),
+        ):
+            with self.subTest(layer=layer):
+                layers = {
+                    "actors": {"format": "sparse", "entries": [
+                        {"position": [2, 1], "kind": "anchor"},
+                        {"position": [3, 1], "kind": "tip"},
+                    ]},
+                    "objects": {"format": "sparse", "entries": []},
+                }
+                layers[layer]["entries"].extend(entries)
+                engine = TurnEngine(game, {
+                    "id": "occupied", "board": {"size": [5, 4], "layers": layers},
+                    "goals": [],
+                })
+                self.assertFalse(engine.execute_turn("pivot_cw").accepted)
+                for entry in entries:
+                    entity = engine.state.board.get_entity(layer, Pos(*entry["position"]))
+                    self.assertEqual(entity.kind, entry["kind"])
+
+    def test_nonterminal_contact_leaves_board_intact_and_allows_next_pivot(self):
+        game = _make_game()
+        game.entity_kinds.update({
+            "sync_post": {"layer": "objects", "tags": ["solid"]},
+            "sync_arm": {"layer": "objects", "tags": ["solid"]},
+        })
+        game.systems[0]["config"]["rotatingContactVariable"] = "contact"
+        engine = TurnEngine(game, {
+            "id": "contact_then_clear",
+            "board": {"size": [6, 5], "layers": {
+                "actors": {"format": "sparse", "entries": [
+                    {"position": [2, 2], "kind": "anchor"},
+                    {"position": [3, 2], "kind": "tip"},
+                ]},
+                "objects": {"format": "sparse", "entries": [
+                    {"position": [2, 3], "kind": "crate"},
+                    {"position": [1, 2], "kind": "sync_post"},
+                    {"position": [1, 1], "kind": "sync_arm"},
+                ]},
+            }},
+            "goals": [],
+        })
+        self.assertTrue(engine.execute_turn("pivot_cw").accepted)
+        self.assertEqual(engine.state.variables["contact"], 1)
+        self.assertEqual(engine.state.board.get_entity("objects", Pos(2, 3)).kind, "crate")
+        self.assertEqual(engine.state.board.get_entity("actors", Pos(3, 2)).kind, "tip")
+        self.assertTrue(engine.execute_turn("pivot_ccw").accepted)
+        self.assertEqual(engine.state.board.get_entity("actors", Pos(2, 1)).kind, "tip")
+
     def test_unsafe_anchor_can_lose_instead_of_veto_without_affecting_tip(self):
         for enabled in (False, True):
             game = _make_game()
@@ -325,6 +383,44 @@ class TestRigidPivot(unittest.TestCase):
             "loseConditions": [{"type": "variable_threshold", "config": {"variable": "alarm", "target": 1, "comparison": "gte"}}],
         })
         self.assertEqual(eng_span.state.variables["alarm"], 0)
+
+    def test_carry_hides_internal_cargo_params_in_text_renderer(self):
+        from engines.python import text_renderer
+
+        game = _make_game()
+        game.entity_kinds.update({
+            "core": {"layer": "objects", "tags": [], "symbol": "K"},
+            "tip_loaded": {"layer": "actors", "tags": ["actor"], "symbol": "L"},
+        })
+        game.actions.append({"id": "grab_drop", "label": "Grab", "params": []})
+        for label in (None, "alpha"):
+            entry = {"position": [2, 1], "kind": "core"}
+            if label is not None:
+                entry["label"] = label
+            eng = TurnEngine(game, {
+                "id": f"cargo_render_{label}",
+                "board": {
+                    "size": [4, 4],
+                    "layers": {
+                        "objects": {"format": "sparse", "entries": [entry]},
+                        "actors": {"format": "sparse", "entries": [
+                            {"position": [1, 1], "kind": "anchor"},
+                            {"position": [2, 1], "kind": "tip"},
+                        ]},
+                    },
+                },
+                "state": {},
+                "goals": [],
+            })
+            self.assertTrue(eng.execute_turn("grab_drop", {}).accepted)
+            tip = eng.state.board.get_entity("actors", Pos(2, 1))
+            if label is None:
+                self.assertEqual(tip.params, {})
+            rendered = text_renderer.render(eng.state, game)
+            self.assertNotIn("__rigid_pivot_cargo_params", rendered)
+            self.assertTrue(eng.execute_turn("grab_drop", {}).accepted)
+            dropped = eng.state.board.get_entity("objects", Pos(2, 1))
+            self.assertEqual(dropped.params.get("label"), label)
 
 
 if __name__ == "__main__":
