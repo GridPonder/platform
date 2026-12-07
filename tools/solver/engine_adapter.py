@@ -40,7 +40,6 @@ Usage
 from __future__ import annotations
 
 from collections import deque
-from math import lcm
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,7 +52,7 @@ if str(_ROOT) not in sys.path:
 
 from engines.python._game_def import GameDef
 from engines.python._models import GameState, Pos
-from engines.python._turn_engine import TurnEngine
+from engines.python._turn_engine import TurnEngine, state_key_period
 from engines.python.loader import load_pack
 
 # ---------------------------------------------------------------------------
@@ -114,16 +113,8 @@ class EngineInfo:
 
 
 def _turn_period(game: GameDef, level: dict) -> int:
-    """Period of configured time-dependent behaviors, including future spawns."""
-    effective = game.with_system_overrides(level.get("systemOverrides"))
-    period = 1
-    for system in effective.systems:
-        if system["enabled"] and system["type"] == "follower_npcs":
-            for behavior in system["config"].get("behaviors", {}).values():
-                frequency = behavior.get("frequency", 1)
-                if isinstance(frequency, int) and not isinstance(frequency, bool) and frequency > 1:
-                    period = lcm(period, frequency)
-    return period
+    """Use the same timing periods as the engine state key."""
+    return state_key_period(game, level)
 
 
 # ---------------------------------------------------------------------------

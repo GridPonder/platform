@@ -1,5 +1,6 @@
 """FollowerNpcsSystem — see docs/dsl/04_systems.md."""
 from __future__ import annotations
+from math import lcm
 from typing import Optional
 
 from .._models import Pos, Entity, GameState, dir_opposite
@@ -480,9 +481,18 @@ class FollowerNpcsSystem(GameSystem):
             out.append(candidate)
         return out
 
+    def state_key_period(self, game: GameDef) -> int:
+        period = 1
+        for behavior in game.system_config(self.id).get("behaviors", {}).values():
+            if isinstance(behavior, dict):
+                frequency = behavior.get("frequency", 1)
+                if isinstance(frequency, int) and not isinstance(frequency, bool) and frequency > 1:
+                    period = lcm(period, frequency)
+        return period
+
     def depends_on_turn_count(self, state: GameState, game: GameDef) -> bool:
         """True when an NPC on the board runs a behavior with frequency > 1:
-        its next step depends on the beat, which the state key leaves out."""
+        its next step depends on the beat."""
         config = game.system_config(self.id)
         behaviors = config.get("behaviors", {}) or {}
         for _pos, entity in self._npc_entries(state, game, config):

@@ -10,12 +10,15 @@ def test_slow_actor_phase_is_in_solver_key():
     engine = TurnEngine(game, level)
     period = _turn_period(game, level)
     first = EngineState(engine.state.copy(), period)
+    first_engine_key = engine.state_key()
     engine.execute_turn("wait", {})
     second = EngineState(engine.state.copy(), period)
+    assert first_engine_key != engine.state_key()
     engine.execute_turn("wait", {})
     third = EngineState(engine.state.copy(), period)
     assert first != second
     assert first == third
+    assert first_engine_key == engine.state_key()
 
 
 def test_period_uses_all_configured_frequencies_and_overrides():

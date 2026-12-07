@@ -5,6 +5,7 @@ Mirrors Dart's TurnEngine + PhaseRunner.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from math import lcm
 from typing import Optional, Any
 
 from ._models import GameState
@@ -13,6 +14,15 @@ from ._rules_engine import RulesEngine
 from ._goal import evaluate_goals, evaluate_lose
 from ._systems import instantiate_systems
 from . import _events as ev
+
+
+def state_key_period(game: GameDef, level: dict) -> int:
+    """Combine the periods of all enabled systems with level overrides."""
+    effective = game.with_system_overrides(level.get("systemOverrides"))
+    period = 1
+    for system in instantiate_systems(effective):
+        period = lcm(period, system.state_key_period(effective))
+    return period
 
 
 @dataclass
@@ -354,8 +364,7 @@ class TurnEngine:
 
     def turn_count_matters(self) -> bool:
         """True when an enabled system's behaviour in the current state reads
-        the turn counter, which ``state_key`` leaves out (see
-        ``GameSystem.depends_on_turn_count``)."""
+        the turn counter (see ``GameSystem.depends_on_turn_count``)."""
         effective_game = self._game.with_system_overrides(self._level.get("systemOverrides"))
         return any(
             sys.depends_on_turn_count(self._state, effective_game)
@@ -364,4 +373,6 @@ class TurnEngine:
 
     def state_key(self) -> tuple:
         """Hashable state snapshot for BFS/A* deduplication."""
-        return self._state.to_key()
+        period = state_key_period(self._game, self._level)
+        key = self._state.to_key()
+        return key if period == 1 else (*key, self._state.turn_count % period)

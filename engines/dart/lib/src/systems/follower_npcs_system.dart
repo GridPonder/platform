@@ -595,8 +595,22 @@ class FollowerNpcsSystem extends GameSystem {
     return out;
   }
 
-  /// True when an NPC on the board runs a behavior with frequency > 1: its
-  /// next step depends on the beat, which the state key leaves out.
+  @override
+  int stateKeyPeriod(GameDefinition game) {
+    final config = game.systemConfig(id, {});
+    final behaviors = config['behaviors'] as Map? ?? const {};
+    var period = 1;
+    for (final behavior in behaviors.values) {
+      if (behavior is! Map) continue;
+      final frequency = behavior['frequency'];
+      if (frequency is int && frequency > 1) {
+        period = (period ~/ period.gcd(frequency)) * frequency;
+      }
+    }
+    return period;
+  }
+
+  /// True when an NPC on the board runs a behavior with frequency > 1.
   @override
   bool dependsOnTurnCount(LevelState state, GameDefinition game) {
     final config = game.systemConfig(id, {});

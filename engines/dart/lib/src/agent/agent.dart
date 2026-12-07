@@ -4,6 +4,7 @@ import '../models/game_definition.dart';
 import '../models/game_state.dart';
 import '../models/level_definition.dart';
 import '../models/position.dart';
+import '../systems/system_registry.dart';
 import 'llm_agent.dart';
 import 'py_format.dart';
 import 'text_renderer.dart';
@@ -155,7 +156,7 @@ class AgentObservation {
   }) {
     final actions = actionSpace(game, state, presentKinds: _presentKinds(state));
     if (engine == null) return actions;
-    final beforeKey = stateKey(engine.state, game);
+    final beforeKey = stateKey(engine.state, game, engine.level);
     // Asked once per state: whether a turn that only advances the counter
     // still changes what the board will do next.
     final beatMatters = engine.turnCountMatters();
@@ -177,7 +178,7 @@ class AgentObservation {
     final game = engine.game;
     final definition = game.actions.where((a) => a.id == action.actionId).firstOrNull;
     return definition != null && _kindAvailable(definition, _presentKinds(engine.state)) &&
-        _isEffectful(engine, game, action, stateKey(engine.state, game), engine.turnCountMatters());
+        _isEffectful(engine, game, action, stateKey(engine.state, game, engine.level), engine.turnCountMatters());
   }
 
   /// All concrete actions on this board, including those unlocked later.
@@ -249,15 +250,22 @@ class AgentObservation {
     if (beatMatters && result.newState.turnCount != engine.state.turnCount) {
       return true;
     }
-    return stateKey(result.newState, game) != before;
+    return stateKey(result.newState, game, engine.level) != before;
   }
 
   /// Canonical string of the parts of [state] that define a distinct game
   /// state — the equivalent of Python's `GameState.to_key()`: every
   /// non-default board entity (with params), multi-cell objects, avatar
   /// (enabled, position, facing, item), variables and the overlay cursor.
-  /// Turn and action counters and the won/lost flags are excluded.
-  static String stateKey(LevelState state, GameDefinition game) {
+  /// Includes the turn phase for enabled time-dependent systems. Action
+  /// counters and the won/lost flags are excluded.
+  static String stateKey(LevelState state, GameDefinition game, [LevelDefinition? level]) {
+    final effectiveGame = game.withSystemOverrides(level?.systemOverrides);
+    var period = 1;
+    for (final system in SystemRegistry.instantiate(effectiveGame, null)) {
+      final systemPeriod = system.stateKeyPeriod(effectiveGame);
+      period = (period ~/ period.gcd(systemPeriod)) * systemPeriod;
+    }
     final defaults = <String, String?>{
       for (final def in game.layers)
         def.id: def.isExactlyOne ? (def.defaultKind ?? 'empty') : null,
@@ -296,6 +304,7 @@ class AgentObservation {
       ],
       _canon(state.variables),
       ov == null ? null : [ov.x, ov.y, ov.width, ov.height],
+      if (period > 1) state.turnCount % period,
     ]);
   }
 

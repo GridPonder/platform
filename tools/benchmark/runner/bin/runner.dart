@@ -206,7 +206,7 @@ Future<void> main(List<String> arguments) async {
       : null;
 
   // Repeated-state tracking, scoped per attempt.
-  var seenStates = <String>{AgentObservation.stateKey(engine.state, gameDef)};
+  var seenStates = <String>{AgentObservation.stateKey(engine.state, gameDef, levelDef)};
   int repeatedStateCount = 0;
 
   GameAction? lastAction;
@@ -322,7 +322,7 @@ Future<void> main(List<String> arguments) async {
     prevBoardText = null;
     prevInventory = null;
     prevStatus = null;
-    seenStates = {AgentObservation.stateKey(engine.state, gameDef)};
+    seenStates = {AgentObservation.stateKey(engine.state, gameDef, levelDef)};
     out({
       'event': 'reset',
       'attempt': attemptNumber,
@@ -332,7 +332,7 @@ Future<void> main(List<String> arguments) async {
   }
 
   void recordState() {
-    final key = AgentObservation.stateKey(engine.state, gameDef);
+    final key = AgentObservation.stateKey(engine.state, gameDef, levelDef);
     if (!seenStates.add(key)) repeatedStateCount++;
   }
 
