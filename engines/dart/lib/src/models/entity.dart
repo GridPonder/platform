@@ -1,3 +1,5 @@
+import 'package:collection/collection.dart';
+
 /// A named animation sequence on an entity kind.
 class AnimationDef {
   final List<String> frames;
@@ -176,6 +178,8 @@ class EntityKindDef {
 
 /// An entity instance placed on the board. Immutable value.
 class EntityInstance {
+  static const _paramsEquality = DeepCollectionEquality();
+
   final String kind;
   final Map<String, dynamic> params;
 
@@ -206,30 +210,10 @@ class EntityInstance {
   bool operator ==(Object other) =>
       other is EntityInstance &&
       other.kind == kind &&
-      _mapsEqual(other.params, params);
-
-  bool _mapsEqual(Map a, Map b) {
-    if (a.length != b.length) return false;
-    for (final k in a.keys) {
-      if (!b.containsKey(k) || !_valuesEqual(a[k], b[k])) return false;
-    }
-    return true;
-  }
-
-  bool _valuesEqual(Object? a, Object? b) {
-    if (a is Map && b is Map) return _mapsEqual(a, b);
-    if (a is List && b is List) {
-      if (a.length != b.length) return false;
-      for (var i = 0; i < a.length; i++) {
-        if (!_valuesEqual(a[i], b[i])) return false;
-      }
-      return true;
-    }
-    return a == b;
-  }
+      _paramsEquality.equals(other.params, params);
 
   @override
-  int get hashCode => Object.hash(kind, params.toString());
+  int get hashCode => Object.hash(kind, _paramsEquality.hash(params));
 
   @override
   String toString() =>

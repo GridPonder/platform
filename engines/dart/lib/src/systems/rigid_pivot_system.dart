@@ -333,72 +333,72 @@ class RigidPivotSystem extends GameSystem {
     }
 
     final events = <GameEvent>[];
+    GameEvent? contactEvent;
+    bool rotatingContact(EntityInstance? entity, Position position,
+        {Position? armFrom, Position? armPivot}) {
+      final variable = config['rotatingContactVariable'];
+      if (entity != null &&
+          (entity.kind == syncArmKind || entity.kind == revArmKind) &&
+          variable is String && variable.isNotEmpty) {
+        state.variables[variable] = 1;
+        contactEvent = GameEvent('rotating_arm_contact', {
+          'position': position,
+          'impactPosition': position,
+          'motions': [
+            if (position == newTip || armFrom != null)
+              {
+                'layer': actorLayerId,
+                'from': tipPos,
+                'to': newTip,
+                'pivot': anchorPos,
+              },
+            if (armFrom != null)
+              {
+                'layer': obstacleLayerId,
+                'from': armFrom,
+                'to': position,
+                'pivot': armPivot,
+              },
+          ],
+        });
+        return true;
+      }
+      return false;
+    }
+    final obsDest = obstacleLayer?.getAt(newTip);
+    if (hasAnyTag(obsDest, blockedTags)) {
+      if (rotatingContact(obsDest, newTip)) return [contactEvent!];
+      return [GameEvent.actionVetoed()];
+    }
+    if (isLoaded && obsDest != null && obsDest.kind == coreKind) {
+      return [GameEvent.actionVetoed()];
+    }
+
+    // Check swept quadrant cells
+    final xMin = math.min(anchorPos.x, math.min(tipPos.x, newTip.x));
+    final xMax = math.max(anchorPos.x, math.max(tipPos.x, newTip.x));
+    final yMin = math.min(anchorPos.y, math.min(tipPos.y, newTip.y));
+    final yMax = math.max(anchorPos.y, math.max(tipPos.y, newTip.y));
+    final sweepVariable = config['sweepHazardVariable'];
+    final sweepTags = strList('sweepHazardTags', const []);
+    for (var yy = yMin; yy <= yMax; yy++) {
+      for (var xx = xMin; xx <= xMax; xx++) {
+        final p = Position(xx, yy);
+        if (p == anchorPos || p == tipPos || p == newTip) continue;
+        if (sweepVariable is String && sweepVariable.isNotEmpty &&
+            hasAnyTag(groundLayer?.getAt(p), sweepTags)) {
+          state.variables[sweepVariable] = 1;
+          return const [];
+        }
+        final obs = obstacleLayer?.getAt(p);
+        if (hasAnyTag(obs, blockedTags) || hasAnyTag(obs, pushableTags)) {
+          if (rotatingContact(obs, p)) return [contactEvent!];
+          return [GameEvent.actionVetoed()];
+        }
+      }
+    }
+
     if (obstacleLayer != null) {
-      GameEvent? contactEvent;
-      bool rotatingContact(EntityInstance? entity, Position position,
-          {Position? armFrom, Position? armPivot}) {
-        final variable = config['rotatingContactVariable'];
-        if (entity != null &&
-            (entity.kind == syncArmKind || entity.kind == revArmKind) &&
-            variable is String && variable.isNotEmpty) {
-          state.variables[variable] = 1;
-          contactEvent = GameEvent('rotating_arm_contact', {
-            'position': position,
-            'impactPosition': position,
-            'motions': [
-              if (position == newTip || armFrom != null)
-                {
-                  'layer': actorLayerId,
-                  'from': tipPos,
-                  'to': newTip,
-                  'pivot': anchorPos,
-                },
-              if (armFrom != null)
-                {
-                  'layer': obstacleLayerId,
-                  'from': armFrom,
-                  'to': position,
-                  'pivot': armPivot,
-                },
-            ],
-          });
-          return true;
-        }
-        return false;
-      }
-      final obsDest = obstacleLayer.getAt(newTip);
-      if (hasAnyTag(obsDest, blockedTags)) {
-        if (rotatingContact(obsDest, newTip)) return [contactEvent!];
-        return [GameEvent.actionVetoed()];
-      }
-      if (isLoaded && obsDest != null && obsDest.kind == coreKind) {
-        return [GameEvent.actionVetoed()];
-      }
-
-      // Check swept quadrant cells
-      final xMin = math.min(anchorPos.x, math.min(tipPos.x, newTip.x));
-      final xMax = math.max(anchorPos.x, math.max(tipPos.x, newTip.x));
-      final yMin = math.min(anchorPos.y, math.min(tipPos.y, newTip.y));
-      final yMax = math.max(anchorPos.y, math.max(tipPos.y, newTip.y));
-      for (var yy = yMin; yy <= yMax; yy++) {
-        for (var xx = xMin; xx <= xMax; xx++) {
-          final p = Position(xx, yy);
-          if (p == anchorPos || p == tipPos || p == newTip) continue;
-          final sweepVariable = config['sweepHazardVariable'];
-          final sweepTags = List<String>.from(config['sweepHazardTags'] as List? ?? const []);
-          if (sweepVariable is String && sweepVariable.isNotEmpty &&
-              hasAnyTag(groundLayer?.getAt(p), sweepTags)) {
-            state.variables[sweepVariable] = 1;
-            return const [];
-          }
-          final obs = obstacleLayer.getAt(p);
-          if (hasAnyTag(obs, blockedTags) || hasAnyTag(obs, pushableTags)) {
-            if (rotatingContact(obs, p)) return [contactEvent!];
-            return [GameEvent.actionVetoed()];
-          }
-        }
-      }
-
       // Tangential push if landing on pushable
       Position? pushDest;
       var fillsGround = false;

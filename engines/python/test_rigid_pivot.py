@@ -58,6 +58,32 @@ def _make_game() -> GameDef:
 
 
 class TestRigidPivot(unittest.TestCase):
+    def test_sweep_hazards_work_with_and_without_an_obstacle_layer(self):
+        for has_objects in (True, False):
+            with self.subTest(has_objects=has_objects):
+                game = _make_game()
+                if not has_objects:
+                    game.layers = [layer for layer in game.layers if layer["id"] != "objects"]
+                game.systems[0]["config"].update(
+                    sweepHazardTags=["chasm"], sweepHazardVariable="contact",
+                )
+                engine = TurnEngine(game, {
+                    "id": "sweep",
+                    "board": {"size": [3, 3], "layers": {
+                        "ground": {"format": "sparse", "entries": [
+                            {"position": [2, 2], "kind": "chasm"},
+                        ]},
+                        "actors": {"format": "sparse", "entries": [
+                            {"position": [1, 1], "kind": "anchor"},
+                            {"position": [2, 1], "kind": "tip"},
+                        ]},
+                    }},
+                    "goals": [],
+                })
+                self.assertTrue(engine.execute_turn("pivot_cw").accepted)
+                self.assertEqual(engine.state.variables["contact"], 1)
+                self.assertEqual(engine.state.board.get_entity("actors", Pos(2, 1)).kind, "tip")
+
     def test_pivot_cannot_overwrite_an_actor_or_carryable(self):
         game = _make_game()
         game.entity_kinds.update({

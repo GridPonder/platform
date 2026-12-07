@@ -232,60 +232,60 @@ class RigidPivotSystem(GameSystem):
             return [ev.action_vetoed()]
 
         events = []
+        contact_event = None
+
+        def rotating_contact(entity, position, *, arm_from=None, arm_pivot=None):
+            nonlocal contact_event
+            variable = config.get('rotatingContactVariable')
+            if entity is not None and entity.kind in (sync_arm_kind, rev_arm_kind) and isinstance(variable, str) and variable:
+                state.variables[variable] = 1
+                motions = []
+                if position == new_tip or arm_from is not None:
+                    motions.append({"layer": actor_layer_id, "from": tip_pos,
+                                    "to": new_tip, "pivot": anchor_pos})
+                if arm_from is not None:
+                    motions.append({"layer": obstacle_layer_id, "from": arm_from,
+                                    "to": position, "pivot": arm_pivot})
+                contact_event = {
+                    "type": "rotating_arm_contact",
+                    "position": position,
+                    "impactPosition": position,
+                    "motions": motions,
+                }
+                return True
+            return False
+
+        obs_dest = obstacle_layer.get(new_tip) if obstacle_layer is not None else None
+        if _has_any_tag(obs_dest, blocked_tags):
+            if rotating_contact(obs_dest, new_tip):
+                return [contact_event]
+            return [ev.action_vetoed()]
+        if is_loaded and obs_dest is not None and obs_dest.kind == core_kind:
+            return [ev.action_vetoed()]
+
+        # Check swept quadrant cells
+        x_min = min(anchor_pos.x, tip_pos.x, new_tip.x)
+        x_max = max(anchor_pos.x, tip_pos.x, new_tip.x)
+        y_min = min(anchor_pos.y, tip_pos.y, new_tip.y)
+        y_max = max(anchor_pos.y, tip_pos.y, new_tip.y)
+        sweep_variable = config.get('sweepHazardVariable')
+        sweep_tags = config_list(config, 'sweepHazardTags', [])
+        for yy in range(y_min, y_max + 1):
+            for xx in range(x_min, x_max + 1):
+                p = Pos(xx, yy)
+                if p == anchor_pos or p == tip_pos or p == new_tip:
+                    continue
+                tile = ground_layer.get(p) if ground_layer else None
+                if isinstance(sweep_variable, str) and sweep_variable and _has_any_tag(tile, sweep_tags):
+                    state.variables[sweep_variable] = 1
+                    return []
+                obs = obstacle_layer.get(p) if obstacle_layer is not None else None
+                if _has_any_tag(obs, blocked_tags) or _has_any_tag(obs, pushable_tags):
+                    if rotating_contact(obs, p):
+                        return [contact_event]
+                    return [ev.action_vetoed()]
+
         if obstacle_layer is not None:
-            contact_event = None
-
-            def rotating_contact(entity, position, *, arm_from=None, arm_pivot=None):
-                nonlocal contact_event
-                variable = config.get('rotatingContactVariable')
-                if entity is not None and entity.kind in (sync_arm_kind, rev_arm_kind) and isinstance(variable, str) and variable:
-                    state.variables[variable] = 1
-                    motions = []
-                    if position == new_tip or arm_from is not None:
-                        motions.append({"layer": actor_layer_id, "from": tip_pos,
-                                        "to": new_tip, "pivot": anchor_pos})
-                    if arm_from is not None:
-                        motions.append({"layer": obstacle_layer_id, "from": arm_from,
-                                        "to": position, "pivot": arm_pivot})
-                    contact_event = {
-                        "type": "rotating_arm_contact",
-                        "position": position,
-                        "impactPosition": position,
-                        "motions": motions,
-                    }
-                    return True
-                return False
-
-            obs_dest = obstacle_layer.get(new_tip)
-            if _has_any_tag(obs_dest, blocked_tags):
-                if rotating_contact(obs_dest, new_tip):
-                    return [contact_event]
-                return [ev.action_vetoed()]
-            if is_loaded and obs_dest is not None and obs_dest.kind == core_kind:
-                return [ev.action_vetoed()]
-
-            # Check swept quadrant cells
-            x_min = min(anchor_pos.x, tip_pos.x, new_tip.x)
-            x_max = max(anchor_pos.x, tip_pos.x, new_tip.x)
-            y_min = min(anchor_pos.y, tip_pos.y, new_tip.y)
-            y_max = max(anchor_pos.y, tip_pos.y, new_tip.y)
-            for yy in range(y_min, y_max + 1):
-                for xx in range(x_min, x_max + 1):
-                    p = Pos(xx, yy)
-                    if p == anchor_pos or p == tip_pos or p == new_tip:
-                        continue
-                    sweep_variable = config.get('sweepHazardVariable')
-                    sweep_tags = config_list(config, 'sweepHazardTags', [])
-                    tile = ground_layer.get(p) if ground_layer else None
-                    if isinstance(sweep_variable, str) and sweep_variable and _has_any_tag(tile, sweep_tags):
-                        state.variables[sweep_variable] = 1
-                        return []
-                    obs = obstacle_layer.get(p)
-                    if _has_any_tag(obs, blocked_tags) or _has_any_tag(obs, pushable_tags):
-                        if rotating_contact(obs, p):
-                            return [contact_event]
-                        return [ev.action_vetoed()]
-
             # Tangential push if landing on pushable
             push_dest = None
             fills_ground = False
