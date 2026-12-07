@@ -207,6 +207,14 @@ void main() {
     }
   });
 
+  test('rigid_pivot_smoke transfer gold path', () {
+    final pack = _loadPack('../python/_fixtures/rigid_pivot_smoke');
+    _replayAndExpectWin(
+      _engineForLevel(pack, 'transfer'),
+      _goldPath(pack, 'transfer'),
+    );
+  });
+
   group('undo/reset', () {
     late LoadedPack pack;
     setUpAll(() => pack = _loadPack('../../packs/carrot_quest'));

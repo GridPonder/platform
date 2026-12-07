@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math' show max, min, sin, sqrt, pi;
+import 'dart:math' show atan2, cos, max, min, sin, sqrt, pi;
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/gestures.dart'
     show PointerScaleEvent, PointerScrollEvent, PointerSignalEvent;
@@ -168,6 +168,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   List<CascadeTransferFeedback> _cascadeTransfers = const [];
   int _cascadePulseId = 0;
   bool _animating = false;
+  AnimationController? _rotatingContactController;
   bool _resetRequested = false;
   bool _replaying = false;
   int _replayGeneration = 0;
@@ -274,6 +275,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     _trackLevelExit();
     _hintRefreshTimer?.cancel();
     _agentSub?.cancel();
+    _rotatingContactController?.dispose();
+    _rotatingContactController = null;
     _movingSprites.dispose();
     _movingMultiCellObjects.dispose();
     _avatarMotion.dispose();
@@ -651,6 +654,13 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     List<GameEvent> acquiredSight,
     int generation,
   ) async {
+    final contact = result.events
+        .where((event) => event.type == 'rotating_arm_contact')
+        .firstOrNull;
+    if (result.isLost && contact != null) {
+      await _playRotatingArmContact(contact, preState);
+      return;
+    }
     await _playCascadePlayback(preState, result.events);
     if (!mounted) return;
 
@@ -2209,6 +2219,92 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     return previews;
   }
 
+  Future<void> _playRotatingArmContact(
+    GameEvent event,
+    LevelState preState,
+  ) async {
+    final motions = event.payload['motions'] as List? ?? const [];
+    final movers = <({
+      String layer,
+      Position from,
+      Position to,
+      Position pivot,
+      EntityInstance entity,
+      double angle,
+    })>[];
+    for (final motion in motions) {
+      final layer = motion['layer'] as String;
+      final from = motion['from'] as Position;
+      final to = motion['to'] as Position;
+      final pivot = motion['pivot'] as Position;
+      final entity = preState.board.getEntity(layer, from);
+      if (entity == null) continue;
+      final dx = from.x - pivot.x;
+      final dy = from.y - pivot.y;
+      final endX = to.x - pivot.x;
+      final endY = to.y - pivot.y;
+      movers.add((
+        layer: layer,
+        from: from,
+        to: to,
+        pivot: pivot,
+        entity: entity,
+        angle: atan2(dx * endY - dy * endX, dx * endX + dy * endY),
+      ));
+    }
+    if (movers.isEmpty || !mounted) return;
+
+    final inFlight = preState.copy();
+    for (final mover in movers) {
+      inFlight.board.layers[mover.layer]!.setAt(mover.from, null);
+    }
+    setState(() => _preAnimState = inFlight);
+    final controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    );
+    _rotatingContactController = controller;
+    void emit() {
+      final progress = Curves.easeIn.transform(controller.value);
+      _movingSprites.value = [
+        for (final mover in movers)
+          MovingSprite(
+            entity: mover.entity,
+            x: mover.pivot.x +
+                (mover.from.x - mover.pivot.x) * cos(mover.angle * progress) -
+                (mover.from.y - mover.pivot.y) * sin(mover.angle * progress),
+            y: mover.pivot.y +
+                (mover.from.x - mover.pivot.x) * sin(mover.angle * progress) +
+                (mover.from.y - mover.pivot.y) * cos(mover.angle * progress),
+            pivot: mover.pivot,
+          ),
+      ];
+    }
+
+    controller.addListener(emit);
+    emit();
+    try {
+      await controller.forward().orCancel;
+    } on TickerCanceled {
+      return;
+    } finally {
+      if (identical(_rotatingContactController, controller)) {
+        _rotatingContactController = null;
+        controller.dispose();
+      }
+    }
+    if (!mounted) return;
+    final landed = _engine.state.copy();
+    for (final mover in movers) {
+      landed.board.layers[mover.layer]!.setAt(mover.from, null);
+    }
+    for (final mover in movers) {
+      landed.board.layers[mover.layer]!.setAt(mover.to, mover.entity);
+    }
+    setState(() => _preAnimState = landed);
+    _movingSprites.value = const [];
+  }
+
   void _onUndo() {
     if (!widget.packService.game.ui.undoAllowed) return;
     if (_aiRunning || _replaying || _animating) return;
@@ -2216,8 +2312,14 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     // Depth before the undo: "was n moves in, stepped back". Undoing out of a
     // loss re-arms the fail event — dying again is a fresh fact.
     final depthBefore = _engine.undoDepth;
+    final wasLost = _engine.isLost;
     setState(() {
       if (_engine.undo()) {
+        if (wasLost && _hasRigidPivot) {
+          _preAnimState = null;
+          _effectGeneration++;
+          _cellEffects.value = const [];
+        }
         _sightFeedback.undo();
         // Facing is app-side, so the engine's undo cannot restore it.
         _actorFacingAt = _actorFacingHistory.isNotEmpty
@@ -2381,9 +2483,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       widget.packService.game.actions.any((a) => a.id == 'diagonal_swap');
 
   SystemDef? get _individualActorSystem {
-    final effectiveGame = widget.packService.game.withSystemOverrides(
-      _levelDef.systemOverrides,
-    );
+    final effectiveGame = _effectiveGame;
     for (final system in effectiveGame.systems) {
       if (system.type == 'individual_actors' && system.enabled) return system;
     }
@@ -2444,10 +2544,23 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       ) ??
       false;
 
-  /// Action IDs whose colour is currently adjacent to the flood region.
-  /// Only computed when the game has colour-pick actions (declared via the
-  /// `color` field on an ActionDef).
-  Set<String>? _availableFloodActions(LevelState state) {
+  GameDefinition get _effectiveGame =>
+      widget.packService.game.withSystemOverrides(_levelDef.systemOverrides);
+
+  bool get _hasRigidPivot => _effectiveGame.systems.any(
+    (system) => system.enabled && system.type == 'rigid_pivot',
+  );
+
+  Set<String>? _availableActions(LevelState state) {
+    if (_hasRigidPivot) {
+      if (widget.packService.game.ui.restrictedInformation) return null;
+      return {
+        for (final action in widget.packService.game.actions)
+          if (action.params.isEmpty &&
+              _engine.previewTurn(GameAction(action.id)).accepted)
+            action.id,
+      };
+    }
     final hasFloodActions = widget.packService.game.actions.any(
       (a) => a.color != null,
     );
@@ -3467,9 +3580,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
 
     final state = _preAnimState ?? _engine.state;
     final levelId = _currentEntry.ref!;
-    final effectiveGame = widget.packService.game.withSystemOverrides(
-      _levelDef.systemOverrides,
-    );
+    final effectiveGame = _effectiveGame;
     final placementSystem = effectiveGame.systems
         .where((s) => s.enabled && s.type == 'tile_placement')
         .firstOrNull;
@@ -3718,7 +3829,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                             board: BoardRenderer(
                               key: _boardKey,
                               state: state,
-                              game: widget.packService.game,
+                              game: effectiveGame,
                               packService: widget.packService,
                               history: _engine.history,
                             ),
@@ -3742,7 +3853,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                               // on navigation.
                               key: _moveActionNeedsPosition ? _boardKey : null,
                               state: state,
-                              game: widget.packService.game,
+                              game: effectiveGame,
                               packService: widget.packService,
                               animationOverlays: _animOverlays,
                               actorFacingAt: _actorFacingAt,
@@ -3906,7 +4017,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                           !_lessonActive,
                       showRestart: !widget.packService.game.ui.undoAllowed,
                       hintStatuses: hintStatuses,
-                      availableActionIds: _availableFloodActions(state),
+                      availableActionIds: _availableActions(state),
+                      disableUnavailableCommands: _hasRigidPivot,
                       presentEntityKinds: _presentEntityKinds(state),
                       hiddenActionIds: {
                         ..._hiddenActionIds(state),

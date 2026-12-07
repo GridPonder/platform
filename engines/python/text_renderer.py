@@ -553,7 +553,7 @@ def _build_entity_state_block(
             details = {
                 key: value
                 for key, value in entity.params.items()
-                if key != symbol_param
+                if key != symbol_param and not key.startswith("__")
             }
             if not details:
                 continue

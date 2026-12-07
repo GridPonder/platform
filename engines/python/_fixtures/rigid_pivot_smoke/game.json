@@ -1,0 +1,39 @@
+{
+  "layers": [
+    {"id": "ground", "occupancy": "exactly_one", "default": "floor"},
+    {"id": "objects", "occupancy": "zero_or_one"},
+    {"id": "actors", "occupancy": "zero_or_one"}
+  ],
+  "entityKinds": {
+    "floor": {"layer": "ground", "symbol": "."},
+    "pad": {"layer": "ground", "symbol": "P", "tags": ["length_pad"]},
+    "chasm": {"layer": "ground", "symbol": "~", "tags": ["chasm"]},
+    "bridge": {"layer": "ground", "symbol": "="},
+    "anchor": {"layer": "actors", "symbol": "A"},
+    "tip": {"layer": "actors", "symbol": "T"},
+    "tip_loaded": {"layer": "actors", "symbol": "L"},
+    "core": {"layer": "objects", "symbol": "K"},
+    "crate": {"layer": "objects", "symbol": "C", "tags": ["pushable"]},
+    "gate_closed": {"layer": "objects", "symbol": "#", "tags": ["solid"]},
+    "gate_open": {"layer": "objects", "symbol": "o"},
+    "sync_post": {"layer": "objects", "symbol": "S", "tags": ["solid"]},
+    "sync_arm": {"layer": "objects", "symbol": "s", "tags": ["solid"]},
+    "rev_post": {"layer": "objects", "symbol": "R", "tags": ["solid"]},
+    "rev_arm": {"layer": "objects", "symbol": "r", "tags": ["solid"]}
+  },
+  "actions": [
+    {"id": "pivot_cw", "label": "Clockwise"},
+    {"id": "pivot_ccw", "label": "Counterclockwise"},
+    {"id": "swap_ends", "label": "Swap ends"},
+    {"id": "toggle_length", "label": "Toggle length"},
+    {"id": "grab_drop", "label": "Grab or drop"}
+  ],
+  "systems": [
+    {
+      "id": "pivot",
+      "type": "rigid_pivot",
+      "config": {"keyGateLinks": [{"socket": [4, 2], "cells": [[0, 0]]}]}
+    }
+  ],
+  "rules": []
+}

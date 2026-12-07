@@ -34,6 +34,7 @@ from .push_objects import PushObjectsSystem
 from .pulse_network import PulseNetworkSystem
 from .queued_emitters import QueuedEmittersSystem
 from .region_transform import RegionTransformSystem
+from .rigid_pivot import RigidPivotSystem
 from .routed_motion import RoutedMotionSystem
 from .sided_box import SidedBoxSystem
 from .sliding_blocks import SlidingBlocksSystem
@@ -68,6 +69,7 @@ _REGISTRY: dict[str, SystemFactory] = {
     "slide_merge": lambda sys_id, _: SlideMergeSystem(sys_id),
     "overlay_cursor": lambda sys_id, _: OverlayCursorSystem(sys_id),
     "region_transform": lambda sys_id, _: RegionTransformSystem(sys_id),
+    "rigid_pivot": lambda sys_id, _: RigidPivotSystem(sys_id),
     "routed_motion": lambda sys_id, _: RoutedMotionSystem(sys_id),
     "queued_emitters": lambda sys_id, _: QueuedEmittersSystem(sys_id),
     "tile_teleport": lambda sys_id, _: TileTeleportSystem(sys_id),

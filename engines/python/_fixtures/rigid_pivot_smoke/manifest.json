@@ -1,0 +1,9 @@
+{
+  "id": "rigid_pivot_smoke",
+  "gameId": "rigid_pivot_smoke",
+  "title": "Rigid pivot smoke test",
+  "dslVersion": "0.12",
+  "minEngineVersion": "0.12.0",
+  "packVersion": 1,
+  "version": "1.0.0"
+}
