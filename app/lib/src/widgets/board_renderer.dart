@@ -177,6 +177,7 @@ class CellEffectPlayback {
   final Position? targetPosition;
   final Object? firstValue;
   final Object? secondValue;
+  final bool showLossImage;
 
   const CellEffectPlayback({
     required this.position,
@@ -185,6 +186,7 @@ class CellEffectPlayback {
     this.targetPosition,
     this.firstValue,
     this.secondValue,
+    this.showLossImage = false,
   });
 }
 
@@ -334,8 +336,10 @@ String? resolveEntitySpritePath(
 }
 
 String _fillSpriteParams(String sprite, EntityInstance entity) =>
-    sprite.replaceAllMapped(RegExp(r'\{(\w+)\}'),
-        (m) => entity.param(m[1]!)?.toString() ?? '0');
+    sprite.replaceAllMapped(
+      RegExp(r'\{(\w+)\}'),
+      (m) => entity.param(m[1]!)?.toString() ?? '0',
+    );
 
 /// Finds the position of the first entity of [kind] on [layerId], or null.
 Position? _findKindPosition(Board board, String layerId, String kind) {
@@ -1044,7 +1048,8 @@ class BoardRenderer extends StatelessWidget {
                           otherFacingAt: otherFacingAt,
                           floodedColorOverride: floodedColorOverride,
                           bodyPaths: bodyPaths,
-                          switchPlateLayer: switches.plates[Position(x, y)]?.layer,
+                          switchPlateLayer:
+                              switches.plates[Position(x, y)]?.layer,
                         ),
                       ),
                     ),
@@ -1705,6 +1710,29 @@ class BoardRenderer extends StatelessWidget {
   /// reads better slightly larger than the tile it fires on).
   Widget _buildCellEffect(CellEffectPlayback effect, double cellSize) {
     final def = effect.def;
+    final paths = def.framePaths;
+    final imagePath = effect.showLossImage
+        ? def.lossImage
+        : (paths != null && paths.isNotEmpty
+              ? paths[effect.frameIndex.clamp(0, paths.length - 1)]
+              : null);
+    if (imagePath != null) {
+      final size = cellSize * def.scale;
+      final inset = (cellSize - size) / 2;
+      return Positioned(
+        left: effect.position.x * cellSize + inset,
+        top: effect.position.y * cellSize + inset,
+        width: size,
+        height: size,
+        child: IgnorePointer(
+          child: Image(
+            image: packService.resolvePackImage(imagePath),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
     if (def.animation == 'exchange' && effect.targetPosition != null) {
       final source = effect.position;
       final target = effect.targetPosition!;
@@ -1790,6 +1818,7 @@ class BoardRenderer extends StatelessWidget {
       );
     }
     if (def.animation == 'pulse') {
+      if (def.sheet == null) return const SizedBox.shrink();
       final lastFrame = max(1, def.frames - 1);
       final phase = effect.frameIndex / lastFrame;
       final scale = 1 + (def.scale - 1) * sin(pi * phase);
@@ -1802,7 +1831,7 @@ class BoardRenderer extends StatelessWidget {
           child: Transform.scale(
             scale: scale,
             child: Image(
-              image: packService.resolvePackImage(def.sheet),
+              image: packService.resolvePackImage(def.sheet!),
               fit: BoxFit.contain,
               errorBuilder: (_, __, ___) => const SizedBox.shrink(),
             ),
@@ -1811,6 +1840,7 @@ class BoardRenderer extends StatelessWidget {
       );
     }
     final size = cellSize * def.scale;
+    if (def.sheet == null) return const SizedBox.shrink();
     final inset = (cellSize - size) / 2;
     final frames = def.frames < 1 ? 1 : def.frames;
     final frame = effect.frameIndex.clamp(0, frames - 1);
@@ -1831,7 +1861,7 @@ class BoardRenderer extends StatelessWidget {
                 width: size * frames,
                 height: size,
                 child: Image(
-                  image: packService.resolvePackImage(def.sheet),
+                  image: packService.resolvePackImage(def.sheet!),
                   fit: BoxFit.fill,
                   filterQuality: FilterQuality.medium,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -2301,7 +2331,12 @@ class _Cell extends StatelessWidget {
     final gridStyle =
         packService.presentation?['grid'] as Map<String, dynamic>?;
     final border = gridStyle != null
-        ? cellSurfaceBorder(state, pos, gridStyle, palette: packService.theme?.palette)
+        ? cellSurfaceBorder(
+            state,
+            pos,
+            gridStyle,
+            palette: packService.theme?.palette,
+          )
         : const Border.fromBorderSide(
             BorderSide(color: Colors.black12, width: 0.5),
           );
@@ -2313,9 +2348,7 @@ class _Cell extends StatelessWidget {
         // Column-guide boards draw their own frame, so cells stay borderless.
         if (packService.theme?.boardStyle?.columnGuides != true)
           IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(border: border),
-            ),
+            child: DecoratedBox(decoration: BoxDecoration(border: border)),
           ),
         for (final layerId in layerOrder)
           if (layerId != 'ground') _layer(layerId, pos),
@@ -2608,15 +2641,18 @@ class _Cell extends StatelessWidget {
         final labelHeight = (cellSize * .18).clamp(10.0, 24.0);
         final imageSize = (display['imageSize'] as num?)?.toDouble() ?? .48;
         final palette = packService.theme?.palette;
-        final labelBgColor = _parsePaletteHex(
+        final labelBgColor =
+            _parsePaletteHex(
               display['labelBgColor'] as String? ?? palette?['labelBackground'],
             ) ??
             Colors.black87.withValues(alpha: .75);
-        final labelTextColor = _parsePaletteHex(
+        final labelTextColor =
+            _parsePaletteHex(
               display['labelTextColor'] as String? ?? palette?['labelText'],
             ) ??
             Colors.white;
-        final badgeBgColor = _parsePaletteHex(
+        final badgeBgColor =
+            _parsePaletteHex(
               display['badgeColor'] as String? ?? palette?['badgeBackground'],
             ) ??
             Colors.green.shade700;
@@ -3128,8 +3164,9 @@ class _RigidPivotPainter extends CustomPainter {
       final anchorKind = sys.config['anchorKind'] is String
           ? sys.config['anchorKind'] as String
           : 'anchor';
-      final tipKind =
-          sys.config['tipKind'] is String ? sys.config['tipKind'] as String : 'tip';
+      final tipKind = sys.config['tipKind'] is String
+          ? sys.config['tipKind'] as String
+          : 'tip';
       final loadedTipKind = sys.config['loadedTipKind'] is String
           ? sys.config['loadedTipKind'] as String
           : 'tip_loaded';
@@ -3147,8 +3184,14 @@ class _RigidPivotPainter extends CustomPainter {
           }
         }
         if (anchorPos != null && tipPos != null) {
-          final pA = Offset((anchorPos.x + 0.5) * cellSize, (anchorPos.y + 0.5) * cellSize);
-          final pF = Offset((tipPos.x + 0.5) * cellSize, (tipPos.y + 0.5) * cellSize);
+          final pA = Offset(
+            (anchorPos.x + 0.5) * cellSize,
+            (anchorPos.y + 0.5) * cellSize,
+          );
+          final pF = Offset(
+            (tipPos.x + 0.5) * cellSize,
+            (tipPos.y + 0.5) * cellSize,
+          );
           final vec = pF - pA;
           final dist = vec.distance;
           if (dist >= cellSize * 0.4) {
@@ -3166,18 +3209,22 @@ class _RigidPivotPainter extends CustomPainter {
                 ..close();
               canvas.drawPath(
                 barPath.shift(Offset(0, max(1.5, cellSize * 0.03))),
-                Paint()..color = const Color(0xFF000000).withValues(alpha: 0.45),
+                Paint()
+                  ..color = const Color(0xFF000000).withValues(alpha: 0.45),
               );
               final gradPaint = Paint()
-                ..shader = LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: const [
-                    Color(0xFFFEF3C7),
-                    Color(0xFFD97706),
-                    Color(0xFF78350F),
-                  ],
-                ).createShader(Rect.fromPoints(start + perp * halfW, end - perp * halfW));
+                ..shader =
+                    LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: const [
+                        Color(0xFFFEF3C7),
+                        Color(0xFFD97706),
+                        Color(0xFF78350F),
+                      ],
+                    ).createShader(
+                      Rect.fromPoints(start + perp * halfW, end - perp * halfW),
+                    );
               canvas.drawPath(barPath, gradPaint);
               canvas.drawPath(
                 barPath,
@@ -3208,28 +3255,54 @@ class _RigidPivotPainter extends CustomPainter {
           ? sys.config['reverseArmKind'] as String
           : 'rev_arm';
       final obsLayer = state.board.layers[obsLayerId];
-      final closedKind = sys.config['keyGateClosedKind'] as String? ?? 'gate_closed';
+      final closedKind =
+          sys.config['keyGateClosedKind'] as String? ?? 'gate_closed';
       final openKind = sys.config['keyGateOpenKind'] as String? ?? 'gate_open';
       final socketKind = sys.config['keySocketKind'] as String? ?? 'key_socket';
       for (final boardLayer in state.board.layers.values) {
         for (final entry in boardLayer.entries()) {
           final entity = entry.value;
-          if (entity.kind != closedKind && entity.kind != openKind && entity.kind != socketKind) continue;
-          final center = Offset((entry.key.x + .5) * cellSize, (entry.key.y + .5) * cellSize);
-          final active = entity.kind == openKind || (entity.kind == socketKind &&
-              obsLayer?.getAt(entry.key)?.kind == (sys.config['coreKind'] ?? 'core'));
+          if (entity.kind != closedKind &&
+              entity.kind != openKind &&
+              entity.kind != socketKind)
+            continue;
+          final center = Offset(
+            (entry.key.x + .5) * cellSize,
+            (entry.key.y + .5) * cellSize,
+          );
+          final active =
+              entity.kind == openKind ||
+              (entity.kind == socketKind &&
+                  obsLayer?.getAt(entry.key)?.kind ==
+                      (sys.config['coreKind'] ?? 'core'));
           if (entity.kind == socketKind) {
             for (final dx in [-.27, .27]) {
               for (final dy in [-.27, .27]) {
                 final indicator = center + Offset(dx * cellSize, dy * cellSize);
                 if (active) {
-                  canvas.drawCircle(indicator, cellSize * .058,
-                    Paint()..color = const Color(0xFF5EEAD4).withValues(alpha: .22));
+                  canvas.drawCircle(
+                    indicator,
+                    cellSize * .058,
+                    Paint()
+                      ..color = const Color(0xFF5EEAD4).withValues(alpha: .22),
+                  );
                 }
-                canvas.drawCircle(indicator, cellSize * .031,
-                  Paint()..color = active ? const Color(0xFF5EEAD4) : const Color(0xFF27272A));
-                canvas.drawCircle(indicator - Offset(cellSize * .006, cellSize * .008), cellSize * .010,
-                  Paint()..color = active ? const Color(0xFFCCFBF1) : const Color(0xFF78716C));
+                canvas.drawCircle(
+                  indicator,
+                  cellSize * .031,
+                  Paint()
+                    ..color = active
+                        ? const Color(0xFF5EEAD4)
+                        : const Color(0xFF27272A),
+                );
+                canvas.drawCircle(
+                  indicator - Offset(cellSize * .006, cellSize * .008),
+                  cellSize * .010,
+                  Paint()
+                    ..color = active
+                        ? const Color(0xFFCCFBF1)
+                        : const Color(0xFF78716C),
+                );
               }
             }
           }
@@ -3237,35 +3310,72 @@ class _RigidPivotPainter extends CustomPainter {
           if (id.isEmpty) continue;
           bool sameGateAt(Position pos) {
             final neighbor = obsLayer?.getAt(pos);
-            return neighbor != null && (neighbor.kind == closedKind || neighbor.kind == openKind) &&
+            return neighbor != null &&
+                (neighbor.kind == closedKind || neighbor.kind == openKind) &&
                 neighbor.params['label']?.toString() == id;
           }
+
           if (entity.kind != socketKind &&
               (sameGateAt(Position(entry.key.x, entry.key.y - 1)) ||
-               sameGateAt(Position(entry.key.x - 1, entry.key.y)))) {
+                  sameGateAt(Position(entry.key.x - 1, entry.key.y)))) {
             continue;
           }
           final badge = center + Offset(cellSize * .29, -cellSize * .29);
           final plaque = RRect.fromRectAndRadius(
-            Rect.fromCenter(center: badge, width: cellSize * .28, height: cellSize * .27),
-            Radius.circular(cellSize * .035));
-          canvas.drawRRect(plaque.shift(Offset(0, cellSize * .025)),
-            Paint()..color = const Color(0xFF000000).withValues(alpha: .45));
-          canvas.drawRRect(plaque, Paint()..shader = const LinearGradient(
-            begin: Alignment.topLeft, end: Alignment.bottomRight,
-            colors: [Color(0xFFE7D8BD), Color(0xFFAB9270), Color(0xFF75634D)],
-          ).createShader(plaque.outerRect));
-          canvas.drawRRect(plaque, Paint()
-            ..color = active ? const Color(0xFF5EEAD4) : const Color(0xFF4A4035)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = max(1.0, cellSize * .018));
+            Rect.fromCenter(
+              center: badge,
+              width: cellSize * .28,
+              height: cellSize * .27,
+            ),
+            Radius.circular(cellSize * .035),
+          );
+          canvas.drawRRect(
+            plaque.shift(Offset(0, cellSize * .025)),
+            Paint()..color = const Color(0xFF000000).withValues(alpha: .45),
+          );
+          canvas.drawRRect(
+            plaque,
+            Paint()
+              ..shader = const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFFE7D8BD),
+                  Color(0xFFAB9270),
+                  Color(0xFF75634D),
+                ],
+              ).createShader(plaque.outerRect),
+          );
+          canvas.drawRRect(
+            plaque,
+            Paint()
+              ..color = active
+                  ? const Color(0xFF5EEAD4)
+                  : const Color(0xFF4A4035)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = max(1.0, cellSize * .018),
+          );
           final label = TextPainter(
-            text: TextSpan(text: id,
-              style: TextStyle(color: const Color(0xFF29241F), fontSize: cellSize * .185,
-                fontWeight: FontWeight.w800, shadows: [
-                  Shadow(color: const Color(0xFFF5EBDD), offset: Offset(0, cellSize * .008)),
-                ])), textDirection: TextDirection.ltr)..layout();
-          label.paint(canvas, badge - Offset(label.width / 2, label.height / 2));
+            text: TextSpan(
+              text: id,
+              style: TextStyle(
+                color: const Color(0xFF29241F),
+                fontSize: cellSize * .185,
+                fontWeight: FontWeight.w800,
+                shadows: [
+                  Shadow(
+                    color: const Color(0xFFF5EBDD),
+                    offset: Offset(0, cellSize * .008),
+                  ),
+                ],
+              ),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          label.paint(
+            canvas,
+            badge - Offset(label.width / 2, label.height / 2),
+          );
         }
       }
       if (obsLayer != null) {
@@ -3279,8 +3389,14 @@ class _RigidPivotPainter extends CustomPainter {
           for (final ap in arms) {
             for (final pp in posts) {
               if ((ap.x - pp.x).abs() + (ap.y - pp.y).abs() == 1) {
-                final sA = Offset((pp.x + 0.5) * cellSize, (pp.y + 0.5) * cellSize);
-                final sB = Offset((ap.x + 0.5) * cellSize, (ap.y + 0.5) * cellSize);
+                final sA = Offset(
+                  (pp.x + 0.5) * cellSize,
+                  (pp.y + 0.5) * cellSize,
+                );
+                final sB = Offset(
+                  (ap.x + 0.5) * cellSize,
+                  (ap.y + 0.5) * cellSize,
+                );
                 final sv = sB - sA;
                 final sd = sv / sv.distance;
                 final sperp = Offset(-sd.dy, sd.dx);
@@ -3295,16 +3411,20 @@ class _RigidPivotPainter extends CustomPainter {
                   ..close();
                 canvas.drawPath(
                   sp.shift(Offset(0, max(1.5, cellSize * 0.03))),
-                  Paint()..color = const Color(0xFF000000).withValues(alpha: 0.4),
+                  Paint()
+                    ..color = const Color(0xFF000000).withValues(alpha: 0.4),
                 );
                 canvas.drawPath(
                   sp,
                   Paint()
-                    ..shader = LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: colors,
-                    ).createShader(Rect.fromPoints(st + sperp * hw, en - sperp * hw)),
+                    ..shader =
+                        LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: colors,
+                        ).createShader(
+                          Rect.fromPoints(st + sperp * hw, en - sperp * hw),
+                        ),
                 );
                 canvas.drawPath(
                   sp,
@@ -3318,22 +3438,43 @@ class _RigidPivotPainter extends CustomPainter {
             }
           }
           for (final pp in posts) {
-            final badge = Offset((pp.x + 0.80) * cellSize, (pp.y + 0.20) * cellSize);
-            canvas.drawCircle(badge, cellSize * 0.14,
-                Paint()..color = const Color(0xFF1E293B));
+            final badge = Offset(
+              (pp.x + 0.80) * cellSize,
+              (pp.y + 0.20) * cellSize,
+            );
+            canvas.drawCircle(
+              badge,
+              cellSize * 0.14,
+              Paint()..color = const Color(0xFF1E293B),
+            );
             final label = TextPainter(
               text: TextSpan(
                 text: pKind == revPostKind ? '↺' : '↻',
-                style: TextStyle(color: const Color(0xFFFEF3C7),
-                    fontSize: cellSize * 0.23, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  color: const Color(0xFFFEF3C7),
+                  fontSize: cellSize * 0.23,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               textDirection: TextDirection.ltr,
             )..layout();
-            label.paint(canvas, badge - Offset(label.width / 2, label.height / 2));
+            label.paint(
+              canvas,
+              badge - Offset(label.width / 2, label.height / 2),
+            );
           }
         }
-        drawBars(syncPostKind, syncArmKind, const [Color(0xFFCBD5E1), Color(0xFF64748B), Color(0xFF334155)]);
-        drawBars(revPostKind, revArmKind, const [Color(0xFFCBD5E1), Color(0xFF64748B), Color(0xFF334155)]);
+
+        drawBars(syncPostKind, syncArmKind, const [
+          Color(0xFFCBD5E1),
+          Color(0xFF64748B),
+          Color(0xFF334155),
+        ]);
+        drawBars(revPostKind, revArmKind, const [
+          Color(0xFFCBD5E1),
+          Color(0xFF64748B),
+          Color(0xFF334155),
+        ]);
       }
     }
   }
