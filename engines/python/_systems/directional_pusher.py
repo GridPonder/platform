@@ -97,13 +97,11 @@ class DirectionalPusherSystem(GameSystem):
                     break
             if hit is not None:
                 h_pos, entity, h_next = hit
-                # A hazard stepping onto the avatar's final cell is already
-                # reported by its own system's contact check; only the cases
-                # it can't see (standing still, or crossing through) are
-                # recorded here, so a crash is never counted twice.
-                if h_next == h_pos or h_next == prev:
-                    state.variables[crash_variable] = int(state.variables.get(crash_variable, 0)) + 1
-                    crash_event = ev.avatar_caught(nxt, entity.kind, entity.param("id"))
+                # Record the configured pusher crash even when the NPC later
+                # reaches this cell; NPC resolution coalesces the same contact.
+                state.variables[crash_variable] = int(state.variables.get(crash_variable, 0)) + 1
+                state.pusher_contacts.append((h_pos, h_next, crash_variable))
+                crash_event = ev.avatar_caught(nxt, entity.kind, entity.param("id"))
                 break
 
         if current == pos:

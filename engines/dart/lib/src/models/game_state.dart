@@ -72,6 +72,10 @@ class LevelState {
   /// other's. See `FollowerNpcsSystem._applyNpcMove`.
   Position? avatarPositionAtTurnStart;
 
+  /// Pusher collisions recorded during this turn, for NPC contact coalescing.
+  final pusherContacts =
+      <({Position npcPos, Position npcNext, String variable})>[];
+
   /// Sequence goal progress: goalId → current index into the sequence.
   Map<String, int> sequenceIndices;
 

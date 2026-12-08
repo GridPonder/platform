@@ -275,6 +275,9 @@ class FollowerNpcsSystem extends GameSystem {
           board: board,
           game: game,
           contactVariable: contactVariable,
+          lethalContact: (behaviorsConfig[move.$2.param('behavior')?.toString()]
+                  as Map<String, dynamic>?)?['lethalContact'] ==
+              true,
           occupiedAfterMove: occupiedAfterMove,
           events: events,
         );
@@ -393,6 +396,7 @@ class FollowerNpcsSystem extends GameSystem {
         board: board,
         game: game,
         contactVariable: contactVariable,
+        lethalContact: behaviorDef['lethalContact'] == true,
         occupiedAfterMove: occupiedAfterMove,
         events: events,
       );
@@ -413,21 +417,15 @@ class FollowerNpcsSystem extends GameSystem {
     required Board board,
     required GameDefinition game,
     required String contactVariable,
+    required bool lethalContact,
     required Set<Position> occupiedAfterMove,
     required List<GameEvent> events,
   }) {
     final npcId = 'spirit_${npcPos.x}_${npcPos.y}';
     final directCaught = _playerBodyAt(board, game, state, nextPos);
-    // A swap: the avatar moved into npcPos this same turn (already reflected
-    // in state.avatar.position, since avatar_navigation's phase runs first)
-    // while this NPC moves into the avatar's pre-move cell. Final positions
-    // never overlap in this case, so `directCaught` alone misses it — but
-    // the two crossed paths exactly as if they'd collided head-on. Only
-    // reachable by a lethal-contact NPC: a blocking one can never predict a
-    // step onto the avatar's pre-move cell in the first place (see
-    // `_npcIsVacating`'s `blockAvatar` in avatar_navigation_system.dart), so
-    // this never fires for behaviors that merely block.
-    final swapCaught = !directCaught &&
+    // Swaps count as contact only for lethal NPCs.
+    final swapCaught = lethalContact &&
+        !directCaught &&
         state.avatarPositionAtTurnStart == nextPos &&
         state.avatar.position == npcPos;
     final caught = directCaught || swapCaught;
@@ -444,9 +442,16 @@ class FollowerNpcsSystem extends GameSystem {
       // Goal and lose evaluation both run in the phase after this one, so
       // bumping the counter here is enough for a variable_threshold lose
       // condition to fire on the same turn.
-      final current = (state.variables[contactVariable] as num?) ?? 0;
-      state.variables[contactVariable] = current.toInt() + 1;
-      events.add(GameEvent.avatarCaught(nextPos, npcEntity.kind, npcId));
+      final prior = state.pusherContacts
+          .where((c) => c.npcPos == npcPos && c.npcNext == nextPos)
+          .firstOrNull;
+      if (prior?.variable != contactVariable) {
+        final current = (state.variables[contactVariable] as num?) ?? 0;
+        state.variables[contactVariable] = current.toInt() + 1;
+      }
+      if (prior == null) {
+        events.add(GameEvent.avatarCaught(nextPos, npcEntity.kind, npcId));
+      }
     }
   }
 

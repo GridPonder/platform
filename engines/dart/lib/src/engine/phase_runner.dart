@@ -46,6 +46,7 @@ class PhaseRunner {
     // Snapshot the avatar's pre-move position so phase 6 can detect a swap
     // with a lethal-contact NPC (see LevelState.avatarPositionAtTurnStart).
     state.avatarPositionAtTurnStart = state.avatar.position;
+    state.pusherContacts.clear();
 
     // Phase 2: Action resolution
     for (final sys in systems) {

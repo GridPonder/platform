@@ -463,7 +463,7 @@ class GameState:
         "board", "avatar", "variables", "overlay",
         "turn_count", "action_count", "pending_move",
         "sequence_indices", "once_fired_rules",
-        "is_won", "is_lost", "avatar_position_at_turn_start",
+        "is_won", "is_lost", "avatar_position_at_turn_start", "pusher_contacts",
     )
 
     def __init__(
@@ -499,6 +499,8 @@ class GameState:
         # positions alone would miss. See
         # follower_npcs.FollowerNpcsSystem._apply_npc_move.
         self.avatar_position_at_turn_start: Optional[Pos] = None
+        # Per-turn collision records, cleared before each action.
+        self.pusher_contacts: list[tuple[Pos, Pos, str]] = []
 
     @classmethod
     def from_json(cls, state_json: dict, board: Board, game_defaults: dict) -> "GameState":

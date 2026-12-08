@@ -110,20 +110,18 @@ class DirectionalPusherSystem extends GameSystem {
           .where((h) => h.next == next || (h.pos == next && h.next == prev))
           .firstOrNull;
       if (hit != null) {
-        // A hazard stepping onto the avatar's final cell is already reported
-        // by its own system's contact check; only the cases it can't see
-        // (standing still, or crossing through) are recorded here, so a
-        // crash is never counted twice.
-        if (hit.next == hit.pos || hit.next == prev) {
-          final previous = state.variables[crashVariable];
-          state.variables[crashVariable] =
-              (previous is num ? previous.toInt() : 0) + 1;
-          crashEvent = GameEvent('avatar_caught', {
-            'position': next,
-            'npcKind': hit.entity.kind,
-            'npcId': hit.entity.param('id'),
-          });
-        }
+        // Record this pusher crash even when the NPC later reaches the cell.
+        // NPC resolution coalesces its report of the same contact.
+        final previous = state.variables[crashVariable];
+        state.variables[crashVariable] =
+            (previous is num ? previous.toInt() : 0) + 1;
+        state.pusherContacts
+            .add((npcPos: hit.pos, npcNext: hit.next, variable: crashVariable));
+        crashEvent = GameEvent('avatar_caught', {
+          'position': next,
+          'npcKind': hit.entity.kind,
+          'npcId': hit.entity.param('id'),
+        });
         break;
       }
     }

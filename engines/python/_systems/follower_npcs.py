@@ -237,6 +237,7 @@ class FollowerNpcsSystem(GameSystem):
                 self._apply_npc_move(
                     npc_pos, next_pos, npc_entity, state, game, contact_variable,
                     occupied_after_move, events,
+                    bool(behaviors.get(str(npc_entity.param("behavior")), {}).get("lethalContact", False)),
                 )
 
         def priority(entry: tuple[Pos, Entity]) -> int:
@@ -326,7 +327,7 @@ class FollowerNpcsSystem(GameSystem):
             _report_sight_from(next_pos)
             self._apply_npc_move(
                 npc_pos, next_pos, npc_entity, state, game, contact_variable,
-                occupied_after_move, events,
+                occupied_after_move, events, behavior_def.get("lethalContact", False),
             )
 
         return events
@@ -335,6 +336,7 @@ class FollowerNpcsSystem(GameSystem):
         self, npc_pos: Pos, next_pos: Pos, npc_entity: Entity, state: GameState,
         game: GameDef,
         contact_variable: str, occupied_after_move: set, events: list[dict],
+        lethal_contact: bool,
     ) -> None:
         """Commit one NPC step: board, occupancy, npc_moved, and contact.
 
@@ -343,18 +345,10 @@ class FollowerNpcsSystem(GameSystem):
         """
         npc_id = f"spirit_{npc_pos.x}_{npc_pos.y}"
         direct_caught = _player_body_at(state, game, next_pos)
-        # A swap: the avatar moved into npc_pos this same turn (already
-        # reflected in state.avatar.position, since avatar_navigation's phase
-        # runs first) while this NPC moves into the avatar's pre-move cell.
-        # Final positions never overlap in this case, so `direct_caught`
-        # alone misses it — but the two crossed paths exactly as if they'd
-        # collided head-on. Only reachable by a lethal-contact NPC: a
-        # blocking one can never predict a step onto the avatar's pre-move
-        # cell in the first place (see `_npc_is_vacating`'s `block_avatar` in
-        # avatar_navigation.py), so this never fires for behaviors that
-        # merely block.
+        # Swaps count as contact only for lethal NPCs.
         swap_caught = (
-            not direct_caught
+            lethal_contact
+            and not direct_caught
             and state.avatar_position_at_turn_start == next_pos
             and state.avatar.position == npc_pos
         )
@@ -372,9 +366,13 @@ class FollowerNpcsSystem(GameSystem):
             # Goal and lose evaluation both run in the phase after this one, so
             # bumping the counter here is enough for a variable_threshold lose
             # condition to fire on the same turn.
-            current = state.variables.get(contact_variable, 0)
-            state.variables[contact_variable] = int(current) + 1
-            events.append(ev.avatar_caught(next_pos, npc_entity.kind, npc_id))
+            prior = next((variable for pos, dest, variable in state.pusher_contacts
+                          if pos == npc_pos and dest == next_pos), None)
+            if prior != contact_variable:
+                current = state.variables.get(contact_variable, 0)
+                state.variables[contact_variable] = int(current) + 1
+            if prior is None:
+                events.append(ev.avatar_caught(next_pos, npc_entity.kind, npc_id))
 
     # -- shafts (linked machines) -------------------------------------------
 

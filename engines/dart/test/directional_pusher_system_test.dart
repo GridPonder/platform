@@ -6,7 +6,10 @@
 import 'package:gridponder_engine/engine.dart';
 import 'package:test/test.dart';
 
-GameDefinition _makeGame({Map<String, dynamic>? condition, int frequency = 1}) {
+GameDefinition _makeGame(
+    {Map<String, dynamic>? condition,
+    int frequency = 1,
+    String crashVariable = 'caught'}) {
   final data = {
     'id': 'com.gridponder.test_directional_pusher',
     'layers': [
@@ -71,6 +74,7 @@ GameDefinition _makeGame({Map<String, dynamic>? condition, int frequency = 1}) {
   final systems = data['systems'] as List<Map<String, Object>>;
   final pushConfig = systems[1]['config'] as Map<String, Object>;
   if (condition != null) pushConfig['condition'] = condition;
+  pushConfig['crashVariable'] = crashVariable;
   final npcConfig = systems[2]['config'] as Map<String, Object>;
   final behaviors = npcConfig['behaviors'] as Map<String, Map<String, Object>>;
   behaviors['sweep']!['frequency'] = frequency;
@@ -126,6 +130,65 @@ List<GameEvent> _pushed(TurnResult result) =>
     result.events.where((e) => e.type == 'avatar_pushed').toList();
 
 void main() {
+  test('moving hazard updates configured crash counter once', () {
+    for (final variable in ['slideCrash', 'caught']) {
+      for (final x in [4, 6]) {
+        final game = _makeGame(crashVariable: variable);
+        final level = _level((
+          2,
+          0
+        ), actors: [
+          {
+            'position': [x, 0],
+            'kind': 'hazard',
+            'behavior': 'sweep',
+            'facing': 'down'
+          },
+        ]);
+        level['loseConditions'] = [
+          {
+            'type': 'variable_threshold',
+            'config': {'variable': variable, 'target': 1, 'comparison': 'gte'}
+          }
+        ];
+        final engine =
+            TurnEngine(game, LevelDefinition.fromJson(level, game.layers));
+        final result =
+            engine.executeTurn(GameAction('move', {'direction': 'down'}));
+        expect(result.isLost, isTrue);
+        expect(engine.state.variables[variable], 1);
+        expect(engine.state.variables['caught'], 1);
+        expect(result.events.where((e) => e.type == 'avatar_caught'),
+            hasLength(1));
+      }
+    }
+  });
+
+  test('stationary and crossing crashes use configured counter', () {
+    for (final hazard in [
+      {
+        'position': [4, 1],
+        'kind': 'hazard'
+      },
+      {
+        'position': [4, 1],
+        'kind': 'hazard',
+        'behavior': 'sweep',
+        'facing': 'left'
+      },
+    ]) {
+      final game = _makeGame(crashVariable: 'slideCrash');
+      final level = _level((2, 0), actors: [hazard]);
+      final engine =
+          TurnEngine(game, LevelDefinition.fromJson(level, game.layers));
+      final result =
+          engine.executeTurn(GameAction('move', {'direction': 'down'}));
+      expect(engine.state.variables['slideCrash'], 1);
+      expect(
+          result.events.where((e) => e.type == 'avatar_caught'), hasLength(1));
+    }
+  });
+
   test('condition sees the actual arrival direction', () {
     for (final (direction, expected) in [
       ('down', const Position(6, 1)),

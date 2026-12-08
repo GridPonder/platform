@@ -147,6 +147,7 @@ class TurnEngine:
         # swap with a lethal-contact NPC (see
         # GameState.avatar_position_at_turn_start).
         state.avatar_position_at_turn_start = state.avatar.position
+        state.pusher_contacts.clear()
 
         # Phase 2: Action resolution
         for sys in systems:

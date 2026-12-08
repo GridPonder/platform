@@ -22,7 +22,7 @@ from engines.python._models import Pos
 from engines.python._turn_engine import TurnEngine
 
 
-def _make_game(condition=None, frequency=1) -> GameDef:
+def _make_game(condition=None, frequency=1, crash_variable="caught") -> GameDef:
     data = {
         "id": "com.gridponder.test_directional_pusher",
         "layers": [
@@ -52,6 +52,7 @@ def _make_game(condition=None, frequency=1) -> GameDef:
             }},
         ],
     }
+    data["systems"][1]["config"]["crashVariable"] = crash_variable
     if condition is not None:
         data["systems"][1]["config"]["condition"] = condition
     data["systems"][2]["config"]["behaviors"]["sweep"]["frequency"] = frequency
@@ -223,6 +224,32 @@ def test_slide_hits_inactive_frequency_hazard():
     engine.execute_turn("move", {"direction": "down"})
     assert engine.state.avatar.position == Pos(4, 1)
     assert engine.state.variables["caught"] == 1
+
+
+def test_moving_hazard_updates_configured_crash_counter_once():
+    for crash_variable in ("slideCrash", "caught"):
+        for x in (4, 6):  # mid-slide and the board edge
+            hazard = {"position": [x, 0], "kind": "hazard", "behavior": "sweep", "facing": "down"}
+            level = _level((2, 0), actors=[hazard])
+            level["loseConditions"] = [{"type": "variable_threshold", "config": {
+                "variable": crash_variable, "target": 1, "comparison": "gte"}}]
+            engine = TurnEngine(_make_game(crash_variable=crash_variable), level)
+            result = engine.execute_turn("move", {"direction": "down"})
+            assert result.is_lost
+            assert engine.state.variables[crash_variable] == 1, engine.state.variables
+            assert engine.state.variables["caught"] == 1, engine.state.variables
+            assert len([e for e in result.events if e["type"] == "avatar_caught"]) == 1, result.events
+
+
+def test_stationary_and_crossing_crashes_use_configured_counter():
+    for hazard in (
+        {"position": [4, 1], "kind": "hazard"},
+        {"position": [4, 1], "kind": "hazard", "behavior": "sweep", "facing": "left"},
+    ):
+        engine = TurnEngine(_make_game(crash_variable="slideCrash"), _level((2, 0), actors=[hazard]))
+        result = engine.execute_turn("move", {"direction": "down"})
+        assert engine.state.variables["slideCrash"] == 1
+        assert len([e for e in result.events if e["type"] == "avatar_caught"]) == 1, result.events
 
 
 def run_all() -> bool:

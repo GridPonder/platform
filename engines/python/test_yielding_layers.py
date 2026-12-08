@@ -29,7 +29,7 @@ from engines.python._turn_engine import TurnEngine
 # actually moved. It must never apply to a chasing behavior.
 
 
-def _yield_game(behavior: dict, actors_first: bool = False) -> GameDef:
+def _yield_game(behavior: dict, actors_first: bool = False, ignore_actors: bool = False) -> GameDef:
     data = {
         "id": "com.gridponder.test_yielding_layers",
         "layers": [
@@ -48,7 +48,7 @@ def _yield_game(behavior: dict, actors_first: bool = False) -> GameDef:
         ],
         "systems": [
             {"id": "navigation", "type": "avatar_navigation", "config": {
-                "solidLayers": ["actors", "objects"] if actors_first else ["objects", "actors"],
+                "solidLayers": ["objects"] if ignore_actors else (["actors", "objects"] if actors_first else ["objects", "actors"]),
                 "yieldingLayers": ["actors"],
             }},
             {"id": "npcs", "type": "follower_npcs", "config": {"behaviors": {"hunt": behavior}}},
@@ -212,7 +212,21 @@ def test_yielding_npc_does_not_hide_solid_on_later_layer():
     assert not any(e["type"] == "avatar_entered" for e in result.events)
 
 
+def test_nonlethal_npc_swap_does_not_catch_avatar():
+    game = _yield_game({"type": "patrol", "lethalContact": False}, ignore_actors=True)
+    level = _yield_level((0, 0), (1, 0), "left")
+    level["board"]["size"] = [2, 1]
+    engine = TurnEngine(game, level)
+    result = engine.execute_turn("move", {"direction": "right"})
+    assert engine.state.avatar.position == Pos(1, 0)
+    assert _hazard_pos(engine) == Pos(0, 0)
+    assert not result.is_lost
+    assert not any(e["type"] == "avatar_caught" for e in result.events)
+    assert engine.state.variables.get("caught", 0) == 0
+
+
 TESTS_YIELDING_LAYERS = [
+    test_nonlethal_npc_swap_does_not_catch_avatar,
     test_frequency_blocks_yielding_on_inactive_turn,
     test_yielding_npc_does_not_hide_solid_on_later_layer,
     test_yielding_layer_lets_the_avatar_in_when_a_patrol_vacates,

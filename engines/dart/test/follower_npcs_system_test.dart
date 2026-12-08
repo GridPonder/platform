@@ -1498,7 +1498,7 @@ void main() {
     // behavior.
 
     GameDefinition yieldGame(Map<String, dynamic> behavior,
-        {bool actorsFirst = false}) {
+        {bool actorsFirst = false, bool ignoreActors = false}) {
       final data = {
         'id': 'com.gridponder.test_yielding_layers',
         'layers': [
@@ -1544,8 +1544,11 @@ void main() {
             'id': 'navigation',
             'type': 'avatar_navigation',
             'config': {
-              'solidLayers':
-                  actorsFirst ? ['actors', 'objects'] : ['objects', 'actors'],
+              'solidLayers': ignoreActors
+                  ? ['objects']
+                  : (actorsFirst
+                      ? ['actors', 'objects']
+                      : ['objects', 'actors']),
               'yieldingLayers': ['actors'],
             },
           },
@@ -1611,6 +1614,20 @@ void main() {
       }
       return null;
     }
+
+    test('nonlethal NPC swap does not catch the avatar', () {
+      final game = yieldGame({'type': 'patrol', 'lethalContact': false},
+          ignoreActors: true);
+      final level = yieldLevel(avatar: [0, 0], hazard: [1, 0], facing: 'left');
+      level['board']['size'] = [2, 1];
+      final engine = _engineFor(game, level);
+      final result = engine.executeTurn(_move('right'));
+      expect(engine.state.avatar.position, const Position(1, 0));
+      expect(hazardPos(engine), const Position(0, 0));
+      expect(result.isLost, isFalse);
+      expect(result.events.any((e) => e.type == 'avatar_caught'), isFalse);
+      expect(engine.state.variables['caught'] ?? 0, 0);
+    });
 
     test('inactive frequency keeps the NPC blocking', () {
       final game = yieldGame({'type': 'patrol', 'frequency': 2});
