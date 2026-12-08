@@ -10,7 +10,7 @@ from .._models import (
 from .._game_def import GameDef
 from .. import _events as ev
 from ._base import GameSystem, config_list
-from .follower_npcs import facing_of, predict_circuit_step
+from .follower_npcs import behavior_active, facing_of, predict_circuit_step
 
 # Behavior types whose next step depends only on the NPC's own
 # position/facing and the board — never on where the avatar ends up this
@@ -87,27 +87,19 @@ class AvatarNavigationSystem(GameSystem):
         for layer_id in solid_layers:
             candidate = board.get_entity(str(layer_id), target)
             if candidate is not None and game.has_tag(candidate.kind, "solid"):
+                if str(layer_id) in yielding_layers and _npc_is_vacating(candidate, target, state, game):
+                    continue
                 entity_at_target = candidate
                 entity_layer = str(layer_id)
                 break
 
         if entity_at_target is not None:
-            yielding = (
-                entity_layer is not None
-                and entity_layer in yielding_layers
-                and _npc_is_vacating(entity_at_target, target, state, game)
-            )
-            if not yielding:
-                if entity_layer is not None and entity_layer in veto_layers:
-                    return [ev.action_vetoed()]
-                if solid_handling == "block":
-                    return []
-                elif solid_handling == "delegate":
-                    state.pending_move = PendingMove(pos, target, dir_str)
-                    return [ev.move_blocked(target, pos, dir_str, entity_at_target.kind)]
-                return []
-            # else: the NPC is vacating `target` this turn — fall through and
-            # let the avatar move in exactly as if the cell were empty.
+            if entity_layer is not None and entity_layer in veto_layers:
+                return [ev.action_vetoed()]
+            if solid_handling == "delegate":
+                state.pending_move = PendingMove(pos, target, dir_str)
+                return [ev.move_blocked(target, pos, dir_str, entity_at_target.kind)]
+            return []
 
         state.avatar.position = target
         state.avatar.facing = dir_str
@@ -205,6 +197,8 @@ def predict_npc_step(
         return None
     if npc_entity.param("shaft") is not None:
         return None
+    if not behavior_active(behavior_def, state.turn_count):
+        return npc_pos
 
     facing = facing_of(npc_entity)
     solid_blocking = behavior_def.get("solidBlocking", True)

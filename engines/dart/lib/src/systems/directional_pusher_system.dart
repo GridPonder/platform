@@ -30,8 +30,8 @@ class DirectionalPusherSystem extends GameSystem {
   static const _probeOrder = ['up', 'down', 'left', 'right'];
 
   @override
-  List<GameEvent> executeMovementResolution(
-      LevelState state, GameDefinition game) {
+  List<GameEvent> executeMovementWithEvents(
+      LevelState state, GameDefinition game, List<GameEvent> priorEvents) {
     final avatar = state.avatar;
     final pos = avatar.position;
     final start = state.avatarPositionAtTurnStart;
@@ -55,8 +55,12 @@ class DirectionalPusherSystem extends GameSystem {
     if (conditionJson is Map) {
       final condition =
           Condition.fromJson(Map<String, dynamic>.from(conditionJson));
-      final stepEvent = GameEvent.avatarEntered(pos, start, dirStr);
-      if (!ConditionEvaluator().evaluate(condition, stepEvent, state, game)) {
+      final stepEvent = priorEvents.reversed
+          .where((event) =>
+              event.type == 'avatar_entered' && event.position == pos)
+          .firstOrNull;
+      if (stepEvent == null ||
+          !ConditionEvaluator().evaluate(condition, stepEvent, state, game)) {
         return const [];
       }
     }

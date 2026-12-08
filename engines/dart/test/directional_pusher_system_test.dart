@@ -6,7 +6,7 @@
 import 'package:gridponder_engine/engine.dart';
 import 'package:test/test.dart';
 
-GameDefinition _makeGame() {
+GameDefinition _makeGame({Map<String, dynamic>? condition, int frequency = 1}) {
   final data = {
     'id': 'com.gridponder.test_directional_pusher',
     'layers': [
@@ -68,6 +68,12 @@ GameDefinition _makeGame() {
       },
     ],
   };
+  final systems = data['systems'] as List<Map<String, Object>>;
+  final pushConfig = systems[1]['config'] as Map<String, Object>;
+  if (condition != null) pushConfig['condition'] = condition;
+  final npcConfig = systems[2]['config'] as Map<String, Object>;
+  final behaviors = npcConfig['behaviors'] as Map<String, Map<String, Object>>;
+  behaviors['sweep']!['frequency'] = frequency;
   return GameDefinition.fromJson(data, id: 'test_directional_pusher');
 }
 
@@ -120,6 +126,42 @@ List<GameEvent> _pushed(TurnResult result) =>
     result.events.where((e) => e.type == 'avatar_pushed').toList();
 
 void main() {
+  test('condition sees the actual arrival direction', () {
+    for (final (direction, expected) in [
+      ('down', const Position(6, 1)),
+      ('right', const Position(2, 1)),
+    ]) {
+      final game = _makeGame(condition: {
+        'event': {'param': 'direction', 'equals': direction}
+      });
+      final engine = TurnEngine(
+          game, LevelDefinition.fromJson(_level((2, 0)), game.layers));
+      engine.executeTurn(GameAction('move', {'direction': 'down'}));
+      expect(engine.state.avatar.position, expected);
+    }
+  });
+
+  test('slide hits a frequency-gated stationary hazard', () {
+    final game = _makeGame(frequency: 2);
+    final level = _level((
+      2,
+      0
+    ), actors: [
+      {
+        'position': [4, 1],
+        'kind': 'hazard',
+        'behavior': 'sweep',
+        'facing': 'up'
+      },
+    ]);
+    final engine =
+        TurnEngine(game, LevelDefinition.fromJson(level, game.layers));
+    engine.state.turnCount = 1;
+    engine.executeTurn(GameAction('move', {'direction': 'down'}));
+    expect(engine.state.avatar.position, const Position(4, 1));
+    expect(engine.state.variables['caught'], 1);
+  });
+
   test('front cell slides to the board edge', () {
     final (engine, result) = _move(_level((2, 0)), 'down');
     expect(result.accepted, isTrue);

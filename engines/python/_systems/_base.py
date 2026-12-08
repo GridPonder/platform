@@ -16,6 +16,9 @@ class GameSystem:
     def execute_movement_resolution(self, state: GameState, game: GameDef) -> list[dict]:
         return []
 
+    def execute_movement_with_events(self, state: GameState, game: GameDef, events: list[dict]) -> list[dict]:
+        return self.execute_movement_resolution(state, game)
+
     def execute_cascade_resolution(self, trigger_events: list[dict], state: GameState, game: GameDef) -> list[dict]:
         return []
 

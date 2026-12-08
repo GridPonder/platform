@@ -1443,7 +1443,8 @@ void main() {
       return null;
     }
 
-    test('a patrol configured with movementBlockingLayers reverses off a solid on '
+    test(
+        'a patrol configured with movementBlockingLayers reverses off a solid on '
         'that layer', () {
       final game = movementBlockingLayersGame({
         'type': 'patrol',
@@ -1467,7 +1468,8 @@ void main() {
       );
     });
 
-    test('without movementBlockingLayers set, the same entity on that layer does '
+    test(
+        'without movementBlockingLayers set, the same entity on that layer does '
         'not block the NPC', () {
       // Negative control: proves the field is genuinely additive/opt-in,
       // not accidentally always-on. Same board, same `block` entity on
@@ -1495,12 +1497,14 @@ void main() {
     // it once the NPC has actually moved. It must never apply to a chasing
     // behavior.
 
-    GameDefinition yieldGame(Map<String, dynamic> behavior) {
+    GameDefinition yieldGame(Map<String, dynamic> behavior,
+        {bool actorsFirst = false}) {
       final data = {
         'id': 'com.gridponder.test_yielding_layers',
         'layers': [
           {'id': 'ground', 'occupancy': 'exactly_one', 'default': 'empty'},
           {'id': 'actors', 'occupancy': 'zero_or_one'},
+          {'id': 'objects', 'occupancy': 'zero_or_one'},
         ],
         'entityKinds': {
           'empty': {
@@ -1512,6 +1516,11 @@ void main() {
             'layer': 'ground',
             'tags': <String>[],
             'symbol': '#',
+          },
+          'crate': {
+            'layer': 'objects',
+            'tags': ['solid'],
+            'symbol': 'c'
           },
           'hazard': {
             'layer': 'actors',
@@ -1535,7 +1544,8 @@ void main() {
             'id': 'navigation',
             'type': 'avatar_navigation',
             'config': {
-              'solidLayers': ['objects', 'actors'],
+              'solidLayers':
+                  actorsFirst ? ['actors', 'objects'] : ['objects', 'actors'],
               'yieldingLayers': ['actors'],
             },
           },
@@ -1602,6 +1612,37 @@ void main() {
       return null;
     }
 
+    test('inactive frequency keeps the NPC blocking', () {
+      final game = yieldGame({'type': 'patrol', 'frequency': 2});
+      final engine = _engineFor(
+          game, yieldLevel(avatar: [2, 1], hazard: [2, 0], facing: 'right'));
+      engine.state.turnCount = 1;
+      final result = engine.executeTurn(_move('up'));
+      expect(engine.state.avatar.position, const Position(2, 1));
+      expect(hazardPos(engine), const Position(2, 0));
+      expect(result.events.any((e) => e.type == 'avatar_entered'), isFalse);
+    });
+
+    test('yielding NPC does not hide a solid on another layer', () {
+      final game = yieldGame({'type': 'patrol'}, actorsFirst: true);
+      final level = yieldLevel(avatar: [2, 1], hazard: [2, 0], facing: 'right');
+      final board = level['board'] as Map<String, dynamic>;
+      final layers = board['layers'] as Map<String, dynamic>;
+      layers['objects'] = {
+        'format': 'sparse',
+        'entries': [
+          {
+            'position': [2, 0],
+            'kind': 'crate'
+          }
+        ]
+      };
+      final engine = _engineFor(game, level);
+      final result = engine.executeTurn(_move('up'));
+      expect(engine.state.avatar.position, const Position(2, 1));
+      expect(result.events.any((e) => e.type == 'avatar_entered'), isFalse);
+    });
+
     test('lets the avatar in when a patrol vacates', () {
       // The headline scenario: a patrol about to reverse off the board edge
       // must not cost the player a wasted press.
@@ -1661,8 +1702,7 @@ void main() {
       // reverses to (0,0) — the avatar's own starting cell — while the
       // avatar moves right into (1,0), the hazard's starting cell.
       final game = yieldGame({'type': 'patrol', 'lethalContact': true});
-      final level =
-          yieldLevel(avatar: [0, 0], hazard: [1, 0], facing: 'right');
+      final level = yieldLevel(avatar: [0, 0], hazard: [1, 0], facing: 'right');
       level['board']['size'] = [2, 1];
       final engine = _engineFor(game, level);
 

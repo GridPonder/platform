@@ -30,7 +30,7 @@ class DirectionalPusherSystem(GameSystem):
     def __init__(self, sys_id: str):
         super().__init__(sys_id, "directional_pusher")
 
-    def execute_movement_resolution(self, state: GameState, game: GameDef) -> list[dict]:
+    def execute_movement_with_events(self, state: GameState, game: GameDef, events: list[dict]) -> list[dict]:
         avatar = state.avatar
         pos = avatar.position
         start = state.avatar_position_at_turn_start
@@ -51,8 +51,8 @@ class DirectionalPusherSystem(GameSystem):
         # can use the same grammar (and event fields) as a rule's `if`.
         condition = config.get("condition")
         if condition is not None:
-            step_event = ev.avatar_entered(pos, start, dir_str)
-            if not cond.evaluate(condition, step_event, state, game):
+            step_event = next((e for e in reversed(events) if e["type"] == "avatar_entered" and e.get("position") == pos), None)
+            if step_event is None or not cond.evaluate(condition, step_event, state, game):
                 return []
 
         stop_layers = [str(l) for l in config_list(config, "stopLayers", ["objects"])]

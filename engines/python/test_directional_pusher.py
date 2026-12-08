@@ -22,7 +22,7 @@ from engines.python._models import Pos
 from engines.python._turn_engine import TurnEngine
 
 
-def _make_game() -> GameDef:
+def _make_game(condition=None, frequency=1) -> GameDef:
     data = {
         "id": "com.gridponder.test_directional_pusher",
         "layers": [
@@ -52,6 +52,9 @@ def _make_game() -> GameDef:
             }},
         ],
     }
+    if condition is not None:
+        data["systems"][1]["config"]["condition"] = condition
+    data["systems"][2]["config"]["behaviors"]["sweep"]["frequency"] = frequency
     return GameDef.from_dict(data, id="test_directional_pusher")
 
 
@@ -203,6 +206,23 @@ def test_hazard_arriving_mid_slide_stops_the_slide_in_a_crash():
     engine, result = _move(_level((2, 0), actors=[hazard]), "down")
     assert engine.state.avatar.position == Pos(4, 1), engine.state.avatar.position
     assert engine.state.variables["caught"] == 1, engine.state.variables
+
+
+def test_condition_uses_actual_arrival_direction():
+    for direction, expected in (("down", Pos(6, 1)), ("right", Pos(2, 1))):
+        game = _make_game(condition={"event": {"param": "direction", "equals": direction}})
+        engine = TurnEngine(game, _level((2, 0)))
+        engine.execute_turn("move", {"direction": "down"})
+        assert engine.state.avatar.position == expected
+
+
+def test_slide_hits_inactive_frequency_hazard():
+    hazard = {"position": [4, 1], "kind": "hazard", "behavior": "sweep", "facing": "up"}
+    engine = TurnEngine(_make_game(frequency=2), _level((2, 0), actors=[hazard]))
+    engine.state.turn_count = 1
+    engine.execute_turn("move", {"direction": "down"})
+    assert engine.state.avatar.position == Pos(4, 1)
+    assert engine.state.variables["caught"] == 1
 
 
 def run_all() -> bool:

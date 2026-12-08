@@ -169,7 +169,7 @@ class TurnEngine:
 
         # Phase 3: Movement resolution
         for sys in systems:
-            events = sys.execute_movement_resolution(state, effective_game)
+            events = sys.execute_movement_with_events(state, effective_game, all_events)
             all_events.extend(events)
 
         # Phase 4: Interaction resolution (no-op in v0)

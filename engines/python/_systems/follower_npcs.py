@@ -24,6 +24,11 @@ _DIR_KEYS = frozenset({
 })
 
 
+def behavior_active(behavior: dict, turn_count: int) -> bool:
+    frequency = behavior.get("frequency", 1)
+    return frequency <= 1 or turn_count % frequency == 0
+
+
 def _manhattan(a: Pos, b: Pos) -> int:
     return abs(a.x - b.x) + abs(a.y - b.y)
 
@@ -292,8 +297,7 @@ class FollowerNpcsSystem(GameSystem):
             # is incremented in the goal-evaluation phase after this one — so the
             # first turn sees 0 and a frequency of N acts on turn 1, then every
             # Nth turn after it.
-            frequency = behavior_def.get("frequency", 1)
-            if frequency > 1 and state.turn_count % frequency != 0:
+            if not behavior_active(behavior_def, state.turn_count):
                 _report_sight_from(npc_pos)
                 continue
 
@@ -390,8 +394,7 @@ class FollowerNpcsSystem(GameSystem):
         behavior_def = behaviors.get(str(npc_entity.param("behavior")))
         if not isinstance(behavior_def, dict):
             return False
-        frequency = behavior_def.get("frequency", 1)
-        return frequency <= 1 or state.turn_count % frequency == 0
+        return behavior_active(behavior_def, state.turn_count)
 
     def _partition_trains(
         self, npc_entries: list[tuple[Pos, Entity]],

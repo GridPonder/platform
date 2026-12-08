@@ -5,7 +5,8 @@ import '../models/game_definition.dart';
 import '../models/game_state.dart';
 import '../models/entity.dart';
 import '../models/position.dart';
-import 'follower_npcs_system.dart' show facingOf, predictCircuitStep;
+import 'follower_npcs_system.dart'
+    show behaviorActive, facingOf, predictCircuitStep;
 
 // Behavior types whose next step depends only on the NPC's own
 // position/facing and the board — never on where the avatar ends up this
@@ -100,6 +101,8 @@ class AvatarNavigationSystem extends GameSystem {
     for (final layerName in solidLayers) {
       final candidate = board.layers[layerName]?.getAt(target);
       if (candidate != null && game.hasTag(candidate.kind, 'solid')) {
+        if (yieldingLayers.contains(layerName) &&
+            _npcIsVacating(candidate, target, state, game)) continue;
         entityAtTarget = candidate;
         entityLayer = layerName;
         break;
@@ -107,29 +110,17 @@ class AvatarNavigationSystem extends GameSystem {
     }
 
     if (entityAtTarget != null) {
-      final yielding = entityLayer != null &&
-          yieldingLayers.contains(entityLayer) &&
-          _npcIsVacating(entityAtTarget, target, state, game);
-      if (!yielding) {
-        if (entityLayer != null && vetoLayers.contains(entityLayer)) {
-          return [GameEvent.actionVetoed()];
-        }
-        if (solidHandling == 'block') {
-          return const [];
-        } else if (solidHandling == 'delegate') {
-          state.pendingMove = PendingMove(
-            from: pos,
-            to: target,
-            direction: direction,
-          );
-          return [
-            GameEvent.moveBlocked(target, pos, dirStr, entityAtTarget.kind),
-          ];
-        }
-        return const [];
+      if (entityLayer != null && vetoLayers.contains(entityLayer)) {
+        return [GameEvent.actionVetoed()];
       }
-      // else: the NPC is vacating `target` this turn — fall through and let
-      // the avatar move in exactly as if the cell were empty.
+      if (solidHandling == 'delegate') {
+        state.pendingMove =
+            PendingMove(from: pos, to: target, direction: direction);
+        return [
+          GameEvent.moveBlocked(target, pos, dirStr, entityAtTarget.kind)
+        ];
+      }
+      return const [];
     }
 
     // Avatar can move here (entity is null, or non-solid like portals/pickups)
@@ -240,6 +231,7 @@ Position? predictNpcStep(
     return null;
   }
   if (npcEntity.param('shaft') != null) return null;
+  if (!behaviorActive(behaviorDef, state.turnCount)) return npcPos;
 
   final facing = facingOf(npcEntity);
   final solidBlocking = behaviorDef['solidBlocking'] as bool? ?? true;

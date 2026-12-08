@@ -29,24 +29,26 @@ from engines.python._turn_engine import TurnEngine
 # actually moved. It must never apply to a chasing behavior.
 
 
-def _yield_game(behavior: dict) -> GameDef:
+def _yield_game(behavior: dict, actors_first: bool = False) -> GameDef:
     data = {
         "id": "com.gridponder.test_yielding_layers",
         "layers": [
             {"id": "ground", "occupancy": "exactly_one", "default": "empty"},
             {"id": "actors", "occupancy": "zero_or_one"},
+            {"id": "objects", "occupancy": "zero_or_one"},
         ],
         "entityKinds": {
             "empty": {"layer": "ground", "tags": ["walkable"]},
             "void": {"layer": "ground", "tags": []},
             "hazard": {"layer": "actors", "tags": ["npc", "solid"]},
+            "crate": {"layer": "objects", "tags": ["solid"]},
         },
         "actions": [
             {"id": "move", "params": {"direction": {"type": "direction", "values": ["up", "down", "left", "right"]}}},
         ],
         "systems": [
             {"id": "navigation", "type": "avatar_navigation", "config": {
-                "solidLayers": ["objects", "actors"],
+                "solidLayers": ["actors", "objects"] if actors_first else ["objects", "actors"],
                 "yieldingLayers": ["actors"],
             }},
             {"id": "npcs", "type": "follower_npcs", "config": {"behaviors": {"hunt": behavior}}},
@@ -190,7 +192,29 @@ def test_yielding_layer_still_blocks_a_fully_boxed_in_patrol():
     assert _hazard_pos(engine) == Pos(1, 0), "boxed-in hazard must not have moved"
 
 
+def test_frequency_blocks_yielding_on_inactive_turn():
+    engine = TurnEngine(_yield_game({"type": "patrol", "frequency": 2}),
+                        _yield_level((2, 1), (2, 0), "right"))
+    engine.state.turn_count = 1
+    result = engine.execute_turn("move", {"direction": "up"})
+    assert engine.state.avatar.position == Pos(2, 1)
+    assert _hazard_pos(engine) == Pos(2, 0)
+    assert not any(e["type"] == "avatar_entered" for e in result.events)
+
+
+def test_yielding_npc_does_not_hide_solid_on_later_layer():
+    level = _yield_level((2, 1), (2, 0), "right")
+    level["board"]["layers"]["objects"] = {"format": "sparse", "entries": [
+        {"position": [2, 0], "kind": "crate"}]}
+    engine = TurnEngine(_yield_game({"type": "patrol"}, actors_first=True), level)
+    result = engine.execute_turn("move", {"direction": "up"})
+    assert engine.state.avatar.position == Pos(2, 1)
+    assert not any(e["type"] == "avatar_entered" for e in result.events)
+
+
 TESTS_YIELDING_LAYERS = [
+    test_frequency_blocks_yielding_on_inactive_turn,
+    test_yielding_npc_does_not_hide_solid_on_later_layer,
     test_yielding_layer_lets_the_avatar_in_when_a_patrol_vacates,
     test_yielding_layer_lets_the_avatar_in_for_clockwise_too,
     test_yielding_layer_lethal_patrol_still_catches_an_exact_swap,

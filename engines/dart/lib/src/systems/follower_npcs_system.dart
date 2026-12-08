@@ -16,6 +16,11 @@ const Map<String, int> shaftStatusCodes = {
   'seized': 2,
 };
 
+bool behaviorActive(Map<String, dynamic> behavior, int turnCount) {
+  final frequency = behavior['frequency'] as int? ?? 1;
+  return frequency <= 1 || turnCount % frequency == 0;
+}
+
 // -- shared passability + step prediction ------------------------------------
 //
 // Top-level (not methods) because AvatarNavigationSystem's `yieldingLayers`
@@ -350,8 +355,7 @@ class FollowerNpcsSystem extends GameSystem {
       // variables map, and is incremented in the goal-evaluation phase after
       // this one — so the first turn sees 0 and a frequency of N acts on turn 1,
       // then every Nth turn after it.
-      final frequency = behaviorDef['frequency'] as int? ?? 1;
-      if (frequency > 1 && state.turnCount % frequency != 0) {
+      if (!behaviorActive(behaviorDef, state.turnCount)) {
         reportSightFrom(npcPos);
         continue;
       }
@@ -464,8 +468,7 @@ class FollowerNpcsSystem extends GameSystem {
     final behaviorDef = behaviorsConfig[npcEntity.param('behavior')?.toString()]
         as Map<String, dynamic>?;
     if (behaviorDef == null) return false;
-    final frequency = behaviorDef['frequency'] as int? ?? 1;
-    return frequency <= 1 || state.turnCount % frequency == 0;
+    return behaviorActive(behaviorDef, state.turnCount);
   }
 
   /// Shafted NPCs grouped by shaft id, ordered by each train's first member.

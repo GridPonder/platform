@@ -65,7 +65,8 @@ class PhaseRunner {
     // Phase 3: Movement resolution
     baseStage = advanceBase();
     for (final sys in systems) {
-      final events = sys.executeMovementResolution(state, effectiveGame);
+      final events =
+          sys.executeMovementWithEvents(state, effectiveGame, allEvents);
       allEvents.addAll(events);
       _collectAnimations(events, state, animations, baseStage);
     }
