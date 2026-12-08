@@ -52,7 +52,7 @@ if str(_ROOT) not in sys.path:
 
 from engines.python._game_def import GameDef
 from engines.python._models import GameState, Pos
-from engines.python._turn_engine import TurnEngine
+from engines.python._turn_engine import TurnEngine, state_key_period
 from engines.python.loader import load_pack
 
 # ---------------------------------------------------------------------------
@@ -67,16 +67,17 @@ class EngineState:
     ``EngineState`` and never mutates an existing one.
     """
 
-    __slots__ = ("_state", "_key", "_hash")
+    __slots__ = ("_state", "_key", "_hash", "_period")
 
-    def __init__(self, state: GameState) -> None:
+    def __init__(self, state: GameState, period: int = 1) -> None:
         self._state = state
+        self._period = period
         self._key: Optional[tuple] = None
         self._hash: Optional[int] = None
 
     def _get_key(self) -> tuple:
         if self._key is None:
-            self._key = self._state.to_key()
+            self._key = (self._state.to_key(), self._state.turn_count % self._period)
         return self._key
 
     def __hash__(self) -> int:
@@ -108,6 +109,12 @@ class EngineInfo:
     level_id: Optional[str] = None
     width: int = 0
     height: int = 0
+    turn_period: int = 1
+
+
+def _turn_period(game: GameDef, level: dict) -> int:
+    """Use the same timing periods as the engine state key."""
+    return state_key_period(game, level)
 
 
 # ---------------------------------------------------------------------------
@@ -208,11 +215,12 @@ def load(level_json: dict, pack_dir: str | Path) -> tuple[EngineState, EngineInf
         level_id=level_id,
         width=cols,
         height=rows,
+        turn_period=_turn_period(game, level_json),
     )
 
     # Build the initial GameState via TurnEngine's board parser
     engine = TurnEngine(game, level_json)
-    initial = EngineState(engine.state.copy())
+    initial = EngineState(engine.state.copy(), info.turn_period)
     return initial, info
 
 
@@ -244,7 +252,7 @@ def apply(
     engine._history = []
 
     result = engine.execute_turn(action_id, params, save_history=False)
-    new_state = EngineState(engine._state)
+    new_state = EngineState(engine._state, info.turn_period)
     return new_state, result.is_won, result.events
 
 

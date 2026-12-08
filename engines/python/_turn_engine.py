@@ -5,6 +5,7 @@ Mirrors Dart's TurnEngine + PhaseRunner.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from math import lcm
 from typing import Optional, Any
 
 from ._models import GameState
@@ -13,6 +14,15 @@ from ._rules_engine import RulesEngine
 from ._goal import evaluate_goals, evaluate_lose
 from ._systems import instantiate_systems
 from . import _events as ev
+
+
+def state_key_period(game: GameDef, level: dict) -> int:
+    """Combine the periods of all enabled systems with level overrides."""
+    effective = game.with_system_overrides(level.get("systemOverrides"))
+    period = 1
+    for system in instantiate_systems(effective):
+        period = lcm(period, system.state_key_period(effective))
+    return period
 
 
 @dataclass
@@ -133,6 +143,12 @@ class TurnEngine:
         systems = instantiate_systems(effective_game)
         all_events: list[dict] = []
 
+        # Snapshot the avatar's pre-move position so phase 6 can detect a
+        # swap with a lethal-contact NPC (see
+        # GameState.avatar_position_at_turn_start).
+        state.avatar_position_at_turn_start = state.avatar.position
+        state.pusher_contacts.clear()
+
         # Phase 2: Action resolution
         for sys in systems:
             events = sys.execute_action_resolution(action, state, effective_game)
@@ -154,7 +170,7 @@ class TurnEngine:
 
         # Phase 3: Movement resolution
         for sys in systems:
-            events = sys.execute_movement_resolution(state, effective_game)
+            events = sys.execute_movement_with_events(state, effective_game, all_events)
             all_events.extend(events)
 
         # Phase 4: Interaction resolution (no-op in v0)
@@ -226,12 +242,19 @@ class TurnEngine:
         lose_conditions = self._level.get("loseConditions", []) or []
 
         is_won, goal_progress, goal_satisfied = evaluate_goals(goals, state, effective_game, all_events)
-        if is_won:
+
+        # Lose conditions marked `overridesWin` (e.g. a collision) beat a goal
+        # reached on the same turn; every other lose condition is checked
+        # only when the turn did not win.
+        overriding = [c for c in lose_conditions if c.get("overridesWin")]
+        is_lost, lose_reason = evaluate_lose(
+            overriding, state, goals, effective_game, goal_satisfied) if overriding else (False, None)
+        if is_lost:
+            state.is_lost = True
+        elif is_won:
             state.is_won = True
 
-        is_lost = False
-        lose_reason = None
-        if not state.is_won:
+        if not state.is_won and not is_lost:
             is_lost, lose_reason = evaluate_lose(
                 lose_conditions, state, goals, effective_game, goal_satisfied)
             if is_lost:
@@ -342,8 +365,7 @@ class TurnEngine:
 
     def turn_count_matters(self) -> bool:
         """True when an enabled system's behaviour in the current state reads
-        the turn counter, which ``state_key`` leaves out (see
-        ``GameSystem.depends_on_turn_count``)."""
+        the turn counter (see ``GameSystem.depends_on_turn_count``)."""
         effective_game = self._game.with_system_overrides(self._level.get("systemOverrides"))
         return any(
             sys.depends_on_turn_count(self._state, effective_game)
@@ -352,4 +374,6 @@ class TurnEngine:
 
     def state_key(self) -> tuple:
         """Hashable state snapshot for BFS/A* deduplication."""
-        return self._state.to_key()
+        period = state_key_period(self._game, self._level)
+        key = self._state.to_key()
+        return key if period == 1 else (*key, self._state.turn_count % period)

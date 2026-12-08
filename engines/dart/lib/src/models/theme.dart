@@ -169,7 +169,9 @@ class AvatarThemeDef {
 /// [frames] equal-width frames laid out left to right.
 class CellEffectDef {
   /// Path to the horizontal sprite strip, relative to the pack.
-  final String sheet;
+  final String? sheet;
+  final List<String>? framePaths;
+  final String? lossImage;
 
   /// Number of equal-width frames in the strip.
   final int frames;
@@ -199,7 +201,9 @@ class CellEffectDef {
   final Map<String, dynamic>? whenVariables;
 
   const CellEffectDef({
-    required this.sheet,
+    this.sheet,
+    this.framePaths,
+    this.lossImage,
     this.frames = 1,
     this.durationMs = 300,
     this.scale = 1.0,
@@ -212,8 +216,12 @@ class CellEffectDef {
   });
 
   factory CellEffectDef.fromJson(Map<String, dynamic> j) => CellEffectDef(
-        sheet: j['sheet'] as String,
-        frames: (j['frames'] as num?)?.toInt() ?? 1,
+        sheet: j['sheet'] as String?,
+        framePaths: (j['framePaths'] as List?)?.cast<String>(),
+        lossImage: j['lossImage'] as String?,
+        frames: (j['frames'] as num?)?.toInt() ??
+            (j['framePaths'] as List?)?.length ??
+            1,
         durationMs: (j['durationMs'] as num?)?.toInt() ?? 300,
         scale: (j['scale'] as num?)?.toDouble() ?? 1.0,
         animation: j['animation'] as String? ?? 'strip',
@@ -271,6 +279,9 @@ class ThemeDef {
   /// they want to override or add.
   final Map<String, String> palette;
 
+  /// Animate actor movement alongside an ordinary avatar step.
+  final bool npcsAnimateWithAvatar;
+
   const ThemeDef({
     this.controls,
     this.coverImage,
@@ -280,6 +291,7 @@ class ThemeDef {
     this.avatar,
     this.palette = const {},
     this.effects = const {},
+    this.npcsAnimateWithAvatar = false,
   });
 
   factory ThemeDef.fromJson(Map<String, dynamic> j) => ThemeDef(
@@ -310,5 +322,6 @@ class ThemeDef {
                 : [CellEffectDef.fromJson(v as Map<String, dynamic>)],
           ),
         ),
+        npcsAnimateWithAvatar: (j['npcsAnimateWithAvatar'] as bool?) ?? false,
       );
 }

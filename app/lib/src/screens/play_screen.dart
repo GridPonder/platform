@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' show atan2, cos, max, min, sin, sqrt, pi;
+
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/gestures.dart'
     show PointerScaleEvent, PointerScrollEvent, PointerSignalEvent;
@@ -9,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gridponder_engine/engine.dart';
 import 'package:llm_dart/llm_dart.dart';
+
 import '../animation/actor_facing.dart';
 import '../animation/cascade_playback.dart';
 import '../animation/motion_board.dart';
@@ -32,6 +34,7 @@ import '../widgets/board_renderer.dart'
         MovingSprite,
         TargetBoardRenderer,
         cellNamedColor,
+        resolveAvatarSpriteChoice,
         elasticBlockRect,
         elasticBlockRectTween,
         elasticPushObjectTravel,
@@ -93,6 +96,7 @@ class PlayScreen extends StatefulWidget {
 }
 
 class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
+  List<String>? _moverSequenceColorsCache;
   late List<SequenceEntry> _sequence;
   late int _seqIndex;
   late List<String> _levelIds;
@@ -292,6 +296,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     _clearPlaybackState();
     _trackLevelExit();
     _stopAgent();
+    _moverSequenceColorsCache = null;
     _levelDef = widget.packService.level(levelId);
     _levelLoaded = true;
     _engine = TurnEngine(widget.packService.game, _levelDef);
@@ -705,13 +710,21 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       setState(() => _preAnimState = _heldBoard(pending: unplayed));
     }
 
-    Future<void> playMoves(List<AnimationStep> moves) async {
+    Future<void> playMoves(
+      List<AnimationStep> moves, {
+      int? synchronizedMs,
+    }) async {
       final inFlight = [
         for (final step in moves)
           if (travellers[step] case final mover?) mover,
       ];
       unplayed.removeWhere(inFlight.contains);
-      await _playSlideMotion(moves, inFlight: inFlight, stillPending: unplayed);
+      await _playSlideMotion(
+        moves,
+        inFlight: inFlight,
+        stillPending: unplayed,
+        synchronizedMs: synchronizedMs,
+      );
     }
 
     final pushEvents = result.events
@@ -731,13 +744,27 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
         elasticMotionEvent == null &&
         (avatarStep != null || acquiredSight.isNotEmpty);
     final synchronized = canSynchronize
-        ? avatarConcurrentMoves(remaining, travellers, widget.packService.game)
+        ? avatarConcurrentMoves(
+            remaining,
+            travellers,
+            widget.packService.game,
+            actorsWithAvatar:
+                widget.packService.theme?.npcsAnimateWithAvatar ?? false,
+          )
         : const <AnimationStep>[];
     if (avatarStep != null || synchronized.isNotEmpty) {
       remaining.removeWhere(synchronized.contains);
       await Future.wait([
         if (avatarStep != null) _playAvatarStep(avatarStep),
-        if (synchronized.isNotEmpty) playMoves(synchronized),
+        if (synchronized.isNotEmpty)
+          playMoves(
+            synchronized,
+            synchronizedMs: avatarStep == null
+                ? null
+                : (avatarStep.durationMs > 0
+                      ? avatarStep.durationMs.clamp(40, 400)
+                      : 130),
+          ),
       ]);
       if (!mounted) return;
     }
@@ -1265,7 +1292,17 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
         }(),
     ]);
     if (!mounted || _effectGeneration != generation) return;
-    _cellEffects.value = const [];
+    _cellEffects.value = [
+      for (final entry in cellsByDef.entries)
+        if (_engine.state.isLost && entry.key.lossImage != null)
+          for (final playback in entry.value)
+            CellEffectPlayback(
+              position: playback.position,
+              def: entry.key,
+              frameIndex: 0,
+              showLossImage: true,
+            ),
+    ];
   }
 
   Position? _cellEffectPosition(CellEffectDef def, GameEvent event) {
@@ -1836,6 +1873,7 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     List<AnimationStep> moves, {
     required List<TravellingEntity> inFlight,
     required List<TravellingEntity> stillPending,
+    int? synchronizedMs,
   }) async {
     if (moves.isEmpty) return;
 
@@ -1860,24 +1898,28 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
         layer: step.extra['layer'] as String? ?? 'objects',
         direction: _directionBetween(from, to),
         distance: (dx.abs() > dy.abs() ? dx.abs() : dy.abs()).toDouble(),
-        falling: isFallingMove(
-          widget.packService.game.entityKinds[step.entityKind],
-          from,
-          to,
-        ),
+        falling:
+            synchronizedMs == null &&
+            isFallingMove(
+              widget.packService.game.entityKinds[step.entityKind],
+              from,
+              to,
+            ),
       ));
     }
     if (movers.isEmpty) return;
 
     final span = movers.map((m) => m.distance).reduce(max);
-    final falls = movers.any((m) => m.falling);
+    final falls = synchronizedMs == null && movers.any((m) => m.falling);
     // Per-cell pacing for carried travel — the engine's `moveDurationMs`
     // convention. A fall instead takes the time gravity would take, which
     // grows with the square root of the drop, not with the drop.
     final perCellMs = groupMoveDuration(moves);
-    final travelMs = falls
-        ? (_fallCellMs * sqrt(span)).round()
-        : (perCellMs * span).round();
+    final travelMs =
+        synchronizedMs ??
+        (falls
+            ? (_fallCellMs * sqrt(span)).round()
+            : (perCellMs * span).round());
     final totalMs = travelMs + (falls ? _impactMs : 0);
 
     // Hold the finished board with these movers lifted out of it: for the
@@ -1893,7 +1935,11 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       duration: Duration(milliseconds: totalMs),
     );
     void emit() {
-      final elapsedMs = controller.value * totalMs;
+      final elapsedMs =
+          (synchronizedMs == null
+              ? controller.value
+              : Curves.easeInOut.transform(controller.value)) *
+          totalMs;
       _movingSprites.value = [
         for (final m in movers) _spriteInFlight(m, elapsedMs, travelMs, span),
       ];
@@ -2224,14 +2270,17 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     LevelState preState,
   ) async {
     final motions = event.payload['motions'] as List? ?? const [];
-    final movers = <({
-      String layer,
-      Position from,
-      Position to,
-      Position pivot,
-      EntityInstance entity,
-      double angle,
-    })>[];
+    final movers =
+        <
+          ({
+            String layer,
+            Position from,
+            Position to,
+            Position pivot,
+            EntityInstance entity,
+            double angle,
+          })
+        >[];
     for (final motion in motions) {
       final layer = motion['layer'] as String;
       final from = motion['from'] as Position;
@@ -2270,10 +2319,12 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
         for (final mover in movers)
           MovingSprite(
             entity: mover.entity,
-            x: mover.pivot.x +
+            x:
+                mover.pivot.x +
                 (mover.from.x - mover.pivot.x) * cos(mover.angle * progress) -
                 (mover.from.y - mover.pivot.y) * sin(mover.angle * progress),
-            y: mover.pivot.y +
+            y:
+                mover.pivot.y +
                 (mover.from.x - mover.pivot.x) * sin(mover.angle * progress) +
                 (mover.from.y - mover.pivot.y) * cos(mover.angle * progress),
             pivot: mover.pivot,
@@ -3392,7 +3443,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
           setState(() {
             _lastThinking = event.result.thinking;
             _lastResponse = [
-              if (event.result.responseText case final String response) response,
+              if (event.result.responseText case final String response)
+                response,
               'Action rejected. ${event.detail}',
             ].join('\n\n');
           });
@@ -3587,9 +3639,11 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     final placementConfig = placementSystem == null
         ? null
         : effectiveGame.systemConfig(placementSystem.id, {});
-    final placementPresentation = widget.packService.presentation?['tilePlacement'];
+    final placementPresentation =
+        widget.packService.presentation?['tilePlacement'];
     final placementLabels = placementPresentation is Map
-        ? placementPresentation['labels'] : null;
+        ? placementPresentation['labels']
+        : null;
 
     // Refresh the previews whenever the board or the avatar has actually
     // moved. Dry runs are cheap, but there is no reason to repeat them for
@@ -3629,7 +3683,9 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
 
     return Scaffold(
       backgroundColor:
-          (placementSystem != null ? Theme.of(context).colorScheme.surface : null) ??
+          (placementSystem != null
+              ? Theme.of(context).colorScheme.surface
+              : null) ??
           networkWorkbenchBackground(_mechanismScene) ??
           const Color(0xFFF5F0E8),
       appBar: AppBar(
@@ -3766,11 +3822,17 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                             systemId: placementSystem.id,
                             config: placementConfig!,
                             state: state,
-                            palette: widget.packService.theme?.palette ?? const {},
+                            palette:
+                                widget.packService.theme?.palette ?? const {},
                             labels: placementLabels is Map<String, dynamic>
                                 ? placementLabels
                                 : const {},
-                            onAction: (_animating || _replaying || _aiRunning || state.isWon || state.isLost)
+                            onAction:
+                                (_animating ||
+                                    _replaying ||
+                                    _aiRunning ||
+                                    state.isWon ||
+                                    state.isLost)
                                 ? null
                                 : _onAction,
                             onReset: _onReset,
@@ -4024,12 +4086,17 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
                         ..._hiddenActionIds(state),
                         if (placementConfig != null)
                           for (final action in [
-                            ['placeAction', 'place_piece'], ['removeAction', 'remove_piece'],
-                            ['nextAction', 'next_target'], ['changeAction', 'change_piece'],
-                            ['turnAction', 'turn_piece'], ['rotateAction', 'rotate_piece'],
+                            ['placeAction', 'place_piece'],
+                            ['removeAction', 'remove_piece'],
+                            ['nextAction', 'next_target'],
+                            ['changeAction', 'change_piece'],
+                            ['turnAction', 'turn_piece'],
+                            ['rotateAction', 'rotate_piece'],
                             ['swapAction', 'swap_echo'],
-                          ]) placementConfig[action[0]] is String
-                              ? placementConfig[action[0]] as String : action[1],
+                          ])
+                            placementConfig[action[0]] is String
+                                ? placementConfig[action[0]] as String
+                                : action[1],
                       },
                       actionSprites: _actionSprites(),
                       palette: widget.packService.theme?.palette,
@@ -4103,7 +4170,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildBareZoomableBoard(LevelState state, Widget board) {
-    final controlsAbove = widget.packService.game.ui.goalPreviewSize != null &&
+    final controlsAbove =
+        widget.packService.game.ui.goalPreviewSize != null &&
         MediaQuery.sizeOf(context).width < 600;
     final boardView = Listener(
       onPointerSignal: _onBoardPointerSignal,
@@ -4143,10 +4211,15 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
       ),
     );
     return controlsAbove && !_useColumnGuides
-        ? Column(children: [
-            Align(alignment: Alignment.centerRight, child: _buildZoomButtons(horizontal: true)),
-            Expanded(child: boardView),
-          ])
+        ? Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: _buildZoomButtons(horizontal: true),
+              ),
+              Expanded(child: boardView),
+            ],
+          )
         : boardView;
   }
 
@@ -4283,7 +4356,8 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
     final showGuide = ui.showGuide && (_levelDef.guide?.isNotEmpty ?? false);
     final readouts = ui.readouts
         .where(
-          (r) => state.variables.containsKey(r.variable) &&
+          (r) =>
+              state.variables.containsKey(r.variable) &&
               !_levelDef.hiddenReadouts.contains(r.variable),
         )
         .toList();
@@ -4472,6 +4546,36 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildGoalContent(LevelState state) {
+    final moverPreviewCfg = widget.packService.game.ui.moverSequencePreview;
+    if (moverPreviewCfg != null) {
+      final colors = _moverSequenceColors(moverPreviewCfg);
+      if (colors.isNotEmpty) {
+        final achieved =
+            (state.variables[moverPreviewCfg.progressVariable] as num?)
+                ?.toInt() ??
+            0;
+        final descriptions = widget.packService.game.goalDescriptions;
+        final lines = [
+          for (final goal in _levelDef.goals)
+            if ((descriptions[goal.id] ?? '').isNotEmpty)
+              descriptions[goal.id]!,
+        ];
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(child: _buildMoverSequenceGoal(colors, achieved)),
+            if (lines.isNotEmpty) const SizedBox(height: 6),
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(line, style: const TextStyle(fontSize: 12)),
+              ),
+          ],
+        );
+      }
+    }
+
     // Sum and count constraint goals are rendered together (rows + cols in one view).
     final constraintGoals = _levelDef.goals
         .where(
@@ -4602,6 +4706,97 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
   /// Renders all sum_constraint and count_constraint goals together:
   /// a natural-language header, the current board as a mini-grid, and live
   /// row/column annotations that turn green when the constraint is satisfied.
+  /// The ordered colours for [GameUiConfig.moverSequencePreview]: for every
+  /// entity kind tagged `"<stepTagPrefix>N"`, its `colorParam` value (or the
+  /// kind name if unset), indexed by N. Scans the level's starting board —
+  /// not the live one — so a step's colour is still known after that step's
+  /// entity has been picked up and removed from the board.
+  List<String> _moverSequenceColors(MoverSequencePreviewConfig cfg) {
+    final cached = _moverSequenceColorsCache;
+    if (cached != null) return cached;
+
+    final game = widget.packService.game;
+    final byStep = <int, String>{};
+    final initial = _levelDef.initialState();
+    for (final layer in initial.board.layers.values) {
+      for (final entry in layer.entries()) {
+        final kind = entry.value.kind;
+        final tags = game.entityKinds[kind]?.tags ?? const <String>[];
+        for (final tag in tags) {
+          if (!tag.startsWith(cfg.stepTagPrefix)) continue;
+          final step = int.tryParse(tag.substring(cfg.stepTagPrefix.length));
+          if (step == null) continue;
+          byStep[step] = (entry.value.param(cfg.colorParam) as String?) ?? kind;
+        }
+      }
+    }
+
+    final colors = <String>[];
+    for (var i = 0; byStep.containsKey(i); i++) {
+      colors.add(byStep[i]!);
+    }
+    return _moverSequenceColorsCache = colors;
+  }
+
+  Widget _buildMoverSequenceGoal(List<String> colors, int achievedCount) {
+    final avatarChoice = resolveAvatarSpriteChoice(
+      widget.packService.theme?.avatar,
+      'down',
+    );
+    final avatarImage = avatarChoice.path != null
+        ? widget.packService.resolvePackImage(avatarChoice.path!)
+        : null;
+
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      runSpacing: 4,
+      children: [
+        if (avatarImage != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: SizedBox(
+              width: 30,
+              height: 30,
+              child: Image(image: avatarImage, fit: BoxFit.contain),
+            ),
+          ),
+        for (int i = 0; i < colors.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: _buildMoverSequenceSwatch(colors[i], i < achievedCount),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildMoverSequenceSwatch(String color, bool achieved) {
+    final tint = cellNamedColor(
+      color,
+      palette: widget.packService.theme?.palette,
+    );
+    return Container(
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        color: tint,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: achieved ? Colors.amber.shade700 : Colors.black26,
+          width: achieved ? 2.5 : 1,
+        ),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 1, offset: Offset(1, 1)),
+        ],
+      ),
+      child: achieved
+          ? const Center(
+              child: Icon(Icons.check, size: 14, color: Colors.white),
+            )
+          : null,
+    );
+  }
+
   Widget _buildConstraintGoals(List<GoalDef> goals, LevelState state) {
     final layer = state.board.layers['objects'];
     final w = state.board.width;
@@ -5046,9 +5241,12 @@ class _PlayScreenState extends State<PlayScreen> with TickerProviderStateMixin {
 
   /// Returns "Moves: 13/25" if there is a max_actions limit, else "Moves: 13".
   String _movesLabel(LevelState state) {
-    final effective = widget.packService.game.withSystemOverrides(_levelDef.systemOverrides);
+    final effective = widget.packService.game.withSystemOverrides(
+      _levelDef.systemOverrides,
+    );
     final system = effective.systems
-        .where((s) => s.enabled && s.type == 'tile_placement').firstOrNull;
+        .where((s) => s.enabled && s.type == 'tile_placement')
+        .firstOrNull;
     if (system != null) {
       final config = effective.systemConfig(system.id, {});
       final limits = config['limits'];

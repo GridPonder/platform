@@ -74,7 +74,7 @@ class TurnEngine {
   }
 
   /// True when an enabled system's behaviour in the current state reads the
-  /// turn counter, which the state key leaves out (see
+  /// turn counter (see
   /// [GameSystem.dependsOnTurnCount]).
   bool turnCountMatters() {
     final effectiveGame = game.withSystemOverrides(level.systemOverrides);

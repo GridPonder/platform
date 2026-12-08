@@ -13,19 +13,27 @@ abstract class GameSystem {
 
   /// Phase 2: action resolution — primary action executes.
   List<GameEvent> executeActionResolution(
-      GameAction action, LevelState state, GameDefinition game) => const [];
+          GameAction action, LevelState state, GameDefinition game) =>
+      const [];
 
   /// Phase 3: movement resolution — secondary movement.
   List<GameEvent> executeMovementResolution(
-      LevelState state, GameDefinition game) => const [];
+          LevelState state, GameDefinition game) =>
+      const [];
+
+  /// Phase 3 with events emitted earlier in this turn.
+  List<GameEvent> executeMovementWithEvents(
+          LevelState state, GameDefinition game, List<GameEvent> events) =>
+      executeMovementResolution(state, game);
 
   /// Phase 5: cascade resolution — emitters, gravity, etc.
-  List<GameEvent> executeCascadeResolution(
-      List<GameEvent> triggerEvents, LevelState state, GameDefinition game) => const [];
+  List<GameEvent> executeCascadeResolution(List<GameEvent> triggerEvents,
+          LevelState state, GameDefinition game) =>
+      const [];
 
   /// Phase 6: NPC resolution.
-  List<GameEvent> executeNpcResolution(
-      LevelState state, GameDefinition game) => const [];
+  List<GameEvent> executeNpcResolution(LevelState state, GameDefinition game) =>
+      const [];
 
   /// Level load: settle derived board state before the first turn.
   ///
@@ -33,8 +41,8 @@ abstract class GameSystem {
   /// board to agree with their own rules before the player sees it, otherwise
   /// an authored level can contradict itself for exactly one turn. Events are
   /// returned for symmetry with the phases and discarded by the engine.
-  List<GameEvent> executeLoadSettle(
-      LevelState state, GameDefinition game) => const [];
+  List<GameEvent> executeLoadSettle(LevelState state, GameDefinition game) =>
+      const [];
 
   /// Write variables that are pure functions of the settled state.
   ///
@@ -49,12 +57,11 @@ abstract class GameSystem {
 
   /// True when this system's behaviour in [state] reads the turn counter.
   ///
-  /// The state key excludes `turnCount`, so two states with the same key can
-  /// still play differently when a system gates on the beat (an NPC that acts
-  /// every Nth turn). Callers that compare state keys — the effectful-action
-  /// probe — ask this to learn that a turn which only advanced the counter
-  /// still changed something. Default: no.
+  /// Callers use this to recognize a turn that only advances a beat.
   bool dependsOnTurnCount(LevelState state, GameDefinition game) => false;
+
+  /// Period of turn-dependent behavior, including entities spawned later.
+  int stateKeyPeriod(GameDefinition game) => 1;
 
   // ── Observation hooks (text observations only; never change state) ──────
 
@@ -64,8 +71,8 @@ abstract class GameSystem {
   /// both named and anonymous mode, so they must not contain pack vocabulary
   /// (kind ids, names, layer ids). Default: none. Mirrors Python
   /// `GameSystem.observation_object_lines`.
-  List<String> observationObjectLines(MultiCellObjectInstance mco,
-          LevelState state, GameDefinition game) =>
+  List<String> observationObjectLines(
+          MultiCellObjectInstance mco, LevelState state, GameDefinition game) =>
       const [];
 
   /// A public status block this system maintains (header line first).

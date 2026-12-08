@@ -348,6 +348,12 @@ Games without directional movement (e.g., `slide_merge`-only games) can use simp
 }
 ```
 
+## Concurrent movement
+
+When `npcsAnimateWithAvatar` is `true`, actor-layer movements animate alongside
+an ordinary one-cell avatar step. Trailing-body segments also move with the
+avatar. This changes presentation only; it does not change turn resolution.
+
 ## Cell effects
 
 Optional. Maps an **engine event type** to a sprite-strip or pulse animation
@@ -368,8 +374,10 @@ a client that does not implement effects ignores it.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `sheet` | string | — | Pack-relative image. Horizontal strip for `animation: "strip"`; single static sprite for `animation: "pulse"`. |
+| `framePaths` | array of strings | absent | Pack-relative images played in order as an alternative to a sprite sheet. |
+| `lossImage` | string | absent | Pack-relative image retained after the effect when the triggering turn ends in a loss. |
 | `animation` | string | `"strip"` | `"strip"` selects frames from the sheet; `"pulse"` grows and shrinks one static sprite; `"exchange"` moves the two values of a `parameters_exchanged` event between its endpoints. |
-| `frames` | int | `1` | Strip frame count or number of pulse steps. |
+| `frames` | int | number of `framePaths`, otherwise `1` | Strip frame count or number of pulse steps. |
 | `durationMs` | int | `300` | Total play time for one pass through the strip. |
 | `scale` | number | `1.0` | Strip draw size relative to one cell, or peak size for a pulse. |
 | `when` | object | absent | Match each listed event payload key before playing the effect. |

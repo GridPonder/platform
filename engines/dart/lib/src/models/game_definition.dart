@@ -133,8 +133,42 @@ class GameReadout {
   }
 }
 
+/// Fully generic: any pack whose entity kinds carry a tag of the form
+/// `<stepTagPrefix>N` (N = 0, 1, 2, ...) and that tracks completed steps in
+/// a `state.variables` counter can opt in. Nothing here depends on any one
+/// pack's vocabulary — the mover sprite comes from the theme, the swatch
+/// colours come from each matching entity's own params.
+class MoverSequencePreviewConfig {
+  /// Tag prefix identifying step N via the tag `"<stepTagPrefix>N"`, e.g.
+  /// `"pickup_step_"` matches `"pickup_step_0"`, `"pickup_step_1"`, ...
+  final String stepTagPrefix;
+
+  /// Entity param read off each matching board entity for its swatch
+  /// colour, e.g. `"color"`. Falls back to the entity kind name if the
+  /// param is absent.
+  final String colorParam;
+
+  /// `state.variables` entry counting how many steps are already complete.
+  final String progressVariable;
+
+  const MoverSequencePreviewConfig({
+    required this.stepTagPrefix,
+    this.colorParam = 'color',
+    required this.progressVariable,
+  });
+
+  factory MoverSequencePreviewConfig.fromJson(Map<String, dynamic> j) =>
+      MoverSequencePreviewConfig(
+        stepTagPrefix: j['stepTagPrefix'] as String,
+        colorParam: j['colorParam'] as String? ?? 'color',
+        progressVariable: j['progressVariable'] as String,
+      );
+}
+
 /// UI display configuration for a game.
 class GameUiConfig {
+  final MoverSequencePreviewConfig? moverSequencePreview;
+
   /// Suppress free state inspection and solution assistance.
   final bool restrictedInformation;
 
@@ -170,6 +204,7 @@ class GameUiConfig {
   final bool showMoves;
 
   const GameUiConfig({
+    this.moverSequencePreview,
     this.restrictedInformation = false,
     this.allowUndo,
     this.showGoal = false,
@@ -184,6 +219,10 @@ class GameUiConfig {
     if (j == null) return const GameUiConfig();
     final raw = j['readouts'];
     return GameUiConfig(
+      moverSequencePreview: j["moverSequencePreview"] is Map<String, dynamic>
+          ? MoverSequencePreviewConfig.fromJson(
+              j["moverSequencePreview"] as Map<String, dynamic>)
+          : null,
       restrictedInformation: (j['restrictedInformation'] as bool?) ?? false,
       allowUndo: j['allowUndo'] as bool?,
       showGoal: (j['showGoal'] as bool?) ?? false,
@@ -195,8 +234,10 @@ class GameUiConfig {
                 if (r is Map<String, dynamic>) GameReadout.fromJson(r),
             ].where((r) => r.variable.isNotEmpty).toList(),
       showGoalPreview: (j['showGoalPreview'] as bool?) ?? true,
-      goalPreviewSize: j['goalPreviewSize'] is num && (j['goalPreviewSize'] as num) > 0
-          ? (j['goalPreviewSize'] as num).toDouble() : null,
+      goalPreviewSize:
+          j['goalPreviewSize'] is num && (j['goalPreviewSize'] as num) > 0
+              ? (j['goalPreviewSize'] as num).toDouble()
+              : null,
       showMoves: (j['showMoves'] as bool?) ?? true,
     );
   }

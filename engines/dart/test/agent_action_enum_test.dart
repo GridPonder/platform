@@ -217,10 +217,17 @@ Map<String, dynamic> _machineLevel(int width) => {
     };
 
 void main() {
+  test('periodic states distinguish phases and repeat after a cycle', () {
+    final engine = _engine(_machineGame(2), _machineLevel(1));
+    final first = AgentObservation.stateKey(engine.state, engine.game, engine.level);
+    engine.executeTurn(const GameAction('wait', {}));
+    final second = AgentObservation.stateKey(engine.state, engine.game, engine.level);
+    engine.executeTurn(const GameAction('wait', {}));
+    expect(second, isNot(first));
+    expect(AgentObservation.stateKey(engine.state, engine.game, engine.level), first);
+  });
   test('an off-beat wait is offered when a slow machine is on the board', () {
-    // The state key leaves the turn counter out. A frequency-2 machine idles
-    // on the 2nd beat, so that wait changes no key — but it moves the machine
-    // onto its next active beat, so it is still a move worth offering.
+    // A wait that advances the timing phase is a meaningful action.
     final engine = _engine(_machineGame(2), _machineLevel(3));
     expect(engine.turnCountMatters(), isTrue);
     expect(engine.executeTurn(const GameAction('wait', {})).accepted, isTrue);
@@ -232,7 +239,7 @@ void main() {
           {'action': 'wait'},
         ]);
     expect(engine.executeTurn(const GameAction('wait', {})).accepted, isTrue);
-    expect(AgentObservation.stateKey(engine.state, engine.game), key);
+    expect(AgentObservation.stateKey(engine.state, engine.game), isNot(key));
   });
 
   test('a wait that changes nothing is not offered without a slow machine',

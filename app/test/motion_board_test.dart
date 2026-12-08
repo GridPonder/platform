@@ -53,6 +53,103 @@ String? _groundAt(LevelState s, int x) =>
     s.board.getEntity('ground', Position(x, 0))?.kind;
 
 void main() {
+  test('parses an optional ordered mover preview', () {
+    final ui = GameUiConfig.fromJson({
+      'moverSequencePreview': {
+        'stepTagPrefix': 'item_',
+        'colorParam': 'tint',
+        'progressVariable': 'completed',
+      },
+    });
+    expect(ui.moverSequencePreview?.stepTagPrefix, 'item_');
+    expect(ui.moverSequencePreview?.colorParam, 'tint');
+    expect(ui.moverSequencePreview?.progressVariable, 'completed');
+    expect(GameUiConfig.fromJson({}).moverSequencePreview, isNull);
+  });
+  test('theme parses individual effect frames and loss image', () {
+    final theme = ThemeDef.fromJson({
+      'effects': {
+        'impact': {
+          'framePaths': ['a.png', 'b.png'],
+          'lossImage': 'end.png',
+        },
+      },
+    });
+    final effect = theme.effects['impact']!.single;
+    expect(effect.frames, 2);
+    expect(effect.framePaths, ['a.png', 'b.png']);
+    expect(effect.lossImage, 'end.png');
+  });
+  test('linked body and opted-in actors animate with avatar', () {
+    final game = GameDefinition.fromJson({
+      'entityKinds': {
+        'part': {'layer': 'tail', 'symbol': 'p'},
+        'actor': {'layer': 'actors', 'symbol': 'a'},
+      },
+      'systems': [
+        {
+          'id': 'chain',
+          'type': 'trailing_body',
+          'config': {'bodyLayer': 'tail'},
+        },
+      ],
+    }, id: 'motion_test');
+    final a = AnimationStep.entityMove(
+      const Position(0, 0),
+      const Position(1, 0),
+      'part',
+      'tail',
+      stage: 1,
+    );
+    final b = AnimationStep.entityMove(
+      const Position(1, 0),
+      const Position(2, 0),
+      'part',
+      'tail',
+      stage: 1,
+    );
+    final c = AnimationStep.entityMove(
+      const Position(3, 0),
+      const Position(4, 0),
+      'actor',
+      'actors',
+      stage: 3,
+    );
+    final travellers = {
+      a: const TravellingEntity(
+        from: Position(0, 0),
+        to: Position(1, 0),
+        layer: 'tail',
+        entity: EntityInstance('part'),
+      ),
+      b: const TravellingEntity(
+        from: Position(1, 0),
+        to: Position(2, 0),
+        layer: 'tail',
+        entity: EntityInstance('part'),
+      ),
+      c: const TravellingEntity(
+        from: Position(3, 0),
+        to: Position(4, 0),
+        layer: 'actors',
+        entity: EntityInstance('actor'),
+      ),
+    };
+    expect(avatarConcurrentMoves([a, b, c], travellers, game), [a, b]);
+    expect(
+      avatarConcurrentMoves(
+        [a, b, c],
+        travellers,
+        game,
+        actorsWithAvatar: true,
+      ),
+      [a, b, c],
+    );
+    expect(
+      ThemeDef.fromJson({'npcsAnimateWithAvatar': true}).npcsAnimateWithAvatar,
+      isTrue,
+    );
+  });
   test('avatar concurrency preserves stage and shared-cell dependencies', () {
     final game = GameDefinition.fromJson({
       'entityKinds': {
@@ -214,12 +311,23 @@ void main() {
   // the flow is seen to pass. Everything the turn did before the flow stays.
   group('transforms hidden behind a path', () {
     final events = [
-      GameEvent.cellTransformed(const Position(0, 0), 'brush', 'ember', 'ground'),
-      GameEvent.entityPathMoved(const [
-        Position(2, 0),
-        Position(3, 0),
-      ], 'cinder', layer: 'actors'),
-      GameEvent.cellTransformed(const Position(1, 0), 'brush', 'ember', 'ground'),
+      GameEvent.cellTransformed(
+        const Position(0, 0),
+        'brush',
+        'ember',
+        'ground',
+      ),
+      GameEvent.entityPathMoved(
+        const [Position(2, 0), Position(3, 0)],
+        'cinder',
+        layer: 'actors',
+      ),
+      GameEvent.cellTransformed(
+        const Position(1, 0),
+        'brush',
+        'ember',
+        'ground',
+      ),
     ];
 
     test('only the transforms after the first path are held back', () {

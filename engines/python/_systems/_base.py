@@ -16,6 +16,9 @@ class GameSystem:
     def execute_movement_resolution(self, state: GameState, game: GameDef) -> list[dict]:
         return []
 
+    def execute_movement_with_events(self, state: GameState, game: GameDef, events: list[dict]) -> list[dict]:
+        return self.execute_movement_resolution(state, game)
+
     def execute_cascade_resolution(self, trigger_events: list[dict], state: GameState, game: GameDef) -> list[dict]:
         return []
 
@@ -49,13 +52,13 @@ class GameSystem:
     def depends_on_turn_count(self, state: GameState, game: GameDef) -> bool:
         """True when this system's behaviour in ``state`` reads the turn counter.
 
-        The state key excludes ``turn_count``, so two states with the same key
-        can still play differently when a system gates on the beat (an NPC
-        that acts every Nth turn). Callers that compare state keys — the
-        effectful-action probe — ask this to learn that a turn which only
-        advanced the counter still changed something. Default: no.
+        Callers use this to recognize a turn that only advances a beat.
         """
         return False
+
+    def state_key_period(self, game: GameDef) -> int:
+        """Period of turn-dependent behavior, including entities spawned later."""
+        return 1
 
     # ── Observation hooks (text observations only; never change state) ──────
 

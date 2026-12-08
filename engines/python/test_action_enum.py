@@ -161,9 +161,7 @@ def _machine_level(width: int) -> dict:
 
 
 def test_an_off_beat_wait_is_offered_when_a_slow_machine_is_on_the_board() -> None:
-    """The state key leaves the turn counter out. A frequency-2 machine idles
-    on the 2nd beat, so that `wait` changes no key — but it moves the machine
-    onto its next active beat, so it is still a move worth offering."""
+    """A wait that advances the timing phase is a meaningful action."""
     game = _machine_game(2)
     engine = TurnEngine(game, _machine_level(3))
     assert engine.turn_count_matters()
@@ -171,7 +169,7 @@ def test_an_off_beat_wait_is_offered_when_a_slow_machine_is_on_the_board() -> No
     key = engine.state_key()
     assert enumerate_actions(game, engine.state, engine=engine) == [{"action": "wait"}]
     assert engine.execute_turn("wait", {}).accepted  # beat 2: idle
-    assert engine.state_key() == key
+    assert engine.state_key() != key
 
 
 def test_a_wait_that_changes_nothing_is_not_offered_without_a_slow_machine() -> None:

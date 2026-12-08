@@ -754,6 +754,12 @@ Default values applied to levels when those fields are not specified. This reduc
 
 ### Additional generic display and readout fields
 
+`ui.moverSequencePreview` optionally shows an ordered colour sequence beside
+the avatar. `stepTagPrefix` identifies numbered entity tags, `colorParam`
+names the entity parameter holding the colour (default `color`), and
+`progressVariable` names the variable counting completed steps. The initial
+board provides the sequence, and the live variable controls its progress marks.
+
 `ui.readouts[].maxVariable` optionally names a live capacity variable. A
 numeric current reading is displayed as `current/maximum` when that capacity
 is numeric. The rule system enforces the cap; the display does not. Only

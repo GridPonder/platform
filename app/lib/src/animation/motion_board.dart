@@ -48,10 +48,16 @@ class TravellingEntity {
 List<AnimationStep> avatarConcurrentMoves(
   List<AnimationStep> staged,
   Map<AnimationStep, TravellingEntity> travellers,
-  GameDefinition game,
-) {
+  GameDefinition game, {
+  bool actorsWithAvatar = false,
+}) {
   if (staged.isEmpty) return const [];
   final firstStage = staged.first.stage;
+  final bodyLayers = {
+    for (final system in game.systems)
+      if (system.enabled && system.type == 'trailing_body')
+        (system.config['bodyLayer'] as String?) ?? 'tail',
+  };
   bool sharesCell(TravellingEntity mover, TravellingEntity other) =>
       !identical(mover, other) &&
       mover.layer == other.layer &&
@@ -61,11 +67,18 @@ List<AnimationStep> avatarConcurrentMoves(
           mover.to == other.to);
 
   return [
-    for (final step in staged.takeWhile((step) => step.stage == firstStage))
-      if (step.type == 'entity_move' &&
-          game.entityKinds[step.entityKind]?.display?['moveWithAvatar'] == true)
+    for (final step in staged)
+      if (step.type == 'entity_move')
         if (travellers[step] case final mover?)
-          if (!travellers.values.any((other) => sharesCell(mover, other))) step,
+          if (bodyLayers.contains(mover.layer) ||
+              (actorsWithAvatar && mover.layer == 'actors') ||
+              (step.stage == firstStage &&
+                  (game
+                              .entityKinds[step.entityKind]
+                              ?.display?['moveWithAvatar'] ==
+                          true) &&
+                  !travellers.values.any((other) => sharesCell(mover, other))))
+            step,
   ];
 }
 
