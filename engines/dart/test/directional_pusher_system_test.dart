@@ -9,7 +9,8 @@ import 'package:test/test.dart';
 GameDefinition _makeGame(
     {Map<String, dynamic>? condition,
     int frequency = 1,
-    String crashVariable = 'caught'}) {
+    String crashVariable = 'caught',
+    bool lethal = true}) {
   final data = {
     'id': 'com.gridponder.test_directional_pusher',
     'layers': [
@@ -78,6 +79,7 @@ GameDefinition _makeGame(
   final npcConfig = systems[2]['config'] as Map<String, Object>;
   final behaviors = npcConfig['behaviors'] as Map<String, Map<String, Object>>;
   behaviors['sweep']!['frequency'] = frequency;
+  behaviors['sweep']!['lethalContact'] = lethal;
   return GameDefinition.fromJson(data, id: 'test_directional_pusher');
 }
 
@@ -130,6 +132,81 @@ List<GameEvent> _pushed(TurnResult result) =>
     result.events.where((e) => e.type == 'avatar_pushed').toList();
 
 void main() {
+  test('predicted nonlethal arrival does not cause loss', () {
+    final game = _makeGame(crashVariable: 'slideCrash', lethal: false);
+    final level = _level((
+      2,
+      0
+    ), actors: [
+      {
+        'position': [4, 0],
+        'kind': 'hazard',
+        'behavior': 'sweep',
+        'facing': 'down'
+      },
+    ]);
+    level['loseConditions'] = [
+      {
+        'type': 'variable_threshold',
+        'config': {'variable': 'slideCrash', 'target': 1, 'comparison': 'gte'}
+      }
+    ];
+    final engine =
+        TurnEngine(game, LevelDefinition.fromJson(level, game.layers));
+    final result =
+        engine.executeTurn(GameAction('move', {'direction': 'down'}));
+    expect(engine.state.avatar.position, const Position(4, 1));
+    expect(engine.state.board.getEntity('actors', const Position(4, 0)),
+        isNotNull);
+    expect(engine.state.variables['slideCrash'] ?? 0, 0);
+    expect(result.isLost, isFalse);
+    expect(result.events.any((e) => e.type == 'avatar_caught'), isFalse);
+  });
+
+  test('collision rule sees NPC at collision cell', () {
+    final game = _makeGame(crashVariable: 'slideCrash');
+    final level = _level((
+      2,
+      0
+    ), actors: [
+      {
+        'position': [4, 0],
+        'kind': 'hazard',
+        'behavior': 'sweep',
+        'facing': 'down'
+      },
+    ]);
+    level['rules'] = [
+      {
+        'id': 'observe_contact',
+        'on': 'avatar_caught',
+        'if': {
+          'cell': {
+            'position': [4, 1],
+            'layer': 'actors',
+            'kind': 'hazard'
+          }
+        },
+        'then': [
+          {
+            'increment_variable': {'name': 'observed', 'amount': 1}
+          }
+        ]
+      }
+    ];
+    final engine =
+        TurnEngine(game, LevelDefinition.fromJson(level, game.layers));
+    final result =
+        engine.executeTurn(GameAction('move', {'direction': 'down'}));
+    expect(engine.state.variables['slideCrash'], 1);
+    expect(engine.state.variables['caught'], 1);
+    expect(engine.state.variables['observed'], 1);
+    final events = result.events.map((e) => e.type).toList();
+    expect(events.where((e) => e == 'avatar_caught'), hasLength(1));
+    expect(
+        events.indexOf('npc_moved'), lessThan(events.indexOf('avatar_caught')));
+  });
+
   test('moving hazard updates configured crash counter once', () {
     for (final variable in ['slideCrash', 'caught']) {
       for (final x in [4, 6]) {

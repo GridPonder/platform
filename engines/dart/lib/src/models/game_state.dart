@@ -74,7 +74,7 @@ class LevelState {
 
   /// Pusher collisions recorded during this turn, for NPC contact coalescing.
   final pusherContacts =
-      <({Position npcPos, Position npcNext, String variable})>[];
+      <({Position npcPos, Position npcNext, String variable, bool reported})>[];
 
   /// Sequence goal progress: goalId → current index into the sequence.
   Map<String, int> sequenceIndices;

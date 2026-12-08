@@ -366,12 +366,14 @@ class FollowerNpcsSystem(GameSystem):
             # Goal and lose evaluation both run in the phase after this one, so
             # bumping the counter here is enough for a variable_threshold lose
             # condition to fire on the same turn.
-            prior = next((variable for pos, dest, variable in state.pusher_contacts
+            prior = next(((variable, reported) for pos, dest, variable, reported in state.pusher_contacts
                           if pos == npc_pos and dest == next_pos), None)
-            if prior != contact_variable:
+            if prior is not None and not prior[1] and prior[0] != contact_variable:
+                state.variables[prior[0]] = int(state.variables.get(prior[0], 0)) + 1
+            if prior is None or not prior[1] or prior[0] != contact_variable:
                 current = state.variables.get(contact_variable, 0)
                 state.variables[contact_variable] = int(current) + 1
-            if prior is None:
+            if prior is None or not prior[1]:
                 events.append(ev.avatar_caught(next_pos, npc_entity.kind, npc_id))
 
     # -- shafts (linked machines) -------------------------------------------

@@ -22,7 +22,7 @@ from engines.python._models import Pos
 from engines.python._turn_engine import TurnEngine
 
 
-def _make_game(condition=None, frequency=1, crash_variable="caught") -> GameDef:
+def _make_game(condition=None, frequency=1, crash_variable="caught", lethal=True) -> GameDef:
     data = {
         "id": "com.gridponder.test_directional_pusher",
         "layers": [
@@ -56,6 +56,7 @@ def _make_game(condition=None, frequency=1, crash_variable="caught") -> GameDef:
     if condition is not None:
         data["systems"][1]["config"]["condition"] = condition
     data["systems"][2]["config"]["behaviors"]["sweep"]["frequency"] = frequency
+    data["systems"][2]["config"]["behaviors"]["sweep"]["lethalContact"] = lethal
     return GameDef.from_dict(data, id="test_directional_pusher")
 
 
@@ -250,6 +251,36 @@ def test_stationary_and_crossing_crashes_use_configured_counter():
         result = engine.execute_turn("move", {"direction": "down"})
         assert engine.state.variables["slideCrash"] == 1
         assert len([e for e in result.events if e["type"] == "avatar_caught"]) == 1, result.events
+
+
+def test_predicted_nonlethal_arrival_does_not_cause_loss():
+    hazard = {"position": [4, 0], "kind": "hazard", "behavior": "sweep", "facing": "down"}
+    level = _level((2, 0), actors=[hazard])
+    level["loseConditions"] = [{"type": "variable_threshold", "config": {
+        "variable": "slideCrash", "target": 1, "comparison": "gte"}}]
+    engine = TurnEngine(_make_game(crash_variable="slideCrash", lethal=False), level)
+    result = engine.execute_turn("move", {"direction": "down"})
+    assert engine.state.avatar.position == Pos(4, 1)
+    assert engine.state.board.get_entity("actors", Pos(4, 0)) is not None
+    assert engine.state.variables.get("slideCrash", 0) == 0
+    assert not result.is_lost
+    assert not any(e["type"] == "avatar_caught" for e in result.events)
+
+
+def test_collision_rule_sees_npc_at_collision_cell():
+    hazard = {"position": [4, 0], "kind": "hazard", "behavior": "sweep", "facing": "down"}
+    level = _level((2, 0), actors=[hazard])
+    level["rules"] = [{"id": "observe_contact", "on": "avatar_caught",
+        "if": {"cell": {"position": [4, 1], "layer": "actors", "kind": "hazard"}},
+        "then": [{"increment_variable": {"name": "observed", "amount": 1}}]}]
+    engine = TurnEngine(_make_game(crash_variable="slideCrash"), level)
+    result = engine.execute_turn("move", {"direction": "down"})
+    assert engine.state.variables["slideCrash"] == 1
+    assert engine.state.variables["caught"] == 1
+    assert engine.state.variables["observed"] == 1
+    events = [e["type"] for e in result.events]
+    assert events.count("avatar_caught") == 1
+    assert events.index("npc_moved") < events.index("avatar_caught")
 
 
 def run_all() -> bool:

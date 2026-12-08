@@ -110,18 +110,25 @@ class DirectionalPusherSystem extends GameSystem {
           .where((h) => h.next == next || (h.pos == next && h.next == prev))
           .firstOrNull;
       if (hit != null) {
-        // Record this pusher crash even when the NPC later reaches the cell.
-        // NPC resolution coalesces its report of the same contact.
-        final previous = state.variables[crashVariable];
-        state.variables[crashVariable] =
-            (previous is num ? previous.toInt() : 0) + 1;
-        state.pusherContacts
-            .add((npcPos: hit.pos, npcNext: hit.next, variable: crashVariable));
-        crashEvent = GameEvent('avatar_caught', {
-          'position': next,
-          'npcKind': hit.entity.kind,
-          'npcId': hit.entity.param('id'),
-        });
+        // A predicted arrival must be confirmed by NPC resolution; the
+        // avatar can block a non-lethal NPC before it reaches this cell.
+        final immediate = hit.next == hit.pos || hit.next == prev;
+        state.pusherContacts.add((
+          npcPos: hit.pos,
+          npcNext: hit.next,
+          variable: crashVariable,
+          reported: immediate,
+        ));
+        if (immediate) {
+          final previous = state.variables[crashVariable];
+          state.variables[crashVariable] =
+              (previous is num ? previous.toInt() : 0) + 1;
+          crashEvent = GameEvent('avatar_caught', {
+            'position': next,
+            'npcKind': hit.entity.kind,
+            'npcId': hit.entity.param('id'),
+          });
+        }
         break;
       }
     }

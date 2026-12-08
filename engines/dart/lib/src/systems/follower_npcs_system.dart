@@ -445,11 +445,19 @@ class FollowerNpcsSystem extends GameSystem {
       final prior = state.pusherContacts
           .where((c) => c.npcPos == npcPos && c.npcNext == nextPos)
           .firstOrNull;
-      if (prior?.variable != contactVariable) {
+      if (prior != null &&
+          !prior.reported &&
+          prior.variable != contactVariable) {
+        final current = (state.variables[prior.variable] as num?) ?? 0;
+        state.variables[prior.variable] = current.toInt() + 1;
+      }
+      if (prior == null ||
+          !prior.reported ||
+          prior.variable != contactVariable) {
         final current = (state.variables[contactVariable] as num?) ?? 0;
         state.variables[contactVariable] = current.toInt() + 1;
       }
-      if (prior == null) {
+      if (prior == null || !prior.reported) {
         events.add(GameEvent.avatarCaught(nextPos, npcEntity.kind, npcId));
       }
     }

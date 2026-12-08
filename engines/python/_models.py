@@ -500,7 +500,7 @@ class GameState:
         # follower_npcs.FollowerNpcsSystem._apply_npc_move.
         self.avatar_position_at_turn_start: Optional[Pos] = None
         # Per-turn collision records, cleared before each action.
-        self.pusher_contacts: list[tuple[Pos, Pos, str]] = []
+        self.pusher_contacts: list[tuple[Pos, Pos, str, bool]] = []
 
     @classmethod
     def from_json(cls, state_json: dict, board: Board, game_defaults: dict) -> "GameState":

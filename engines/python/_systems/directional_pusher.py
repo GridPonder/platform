@@ -97,11 +97,14 @@ class DirectionalPusherSystem(GameSystem):
                     break
             if hit is not None:
                 h_pos, entity, h_next = hit
-                # Record the configured pusher crash even when the NPC later
-                # reaches this cell; NPC resolution coalesces the same contact.
-                state.variables[crash_variable] = int(state.variables.get(crash_variable, 0)) + 1
-                state.pusher_contacts.append((h_pos, h_next, crash_variable))
-                crash_event = ev.avatar_caught(nxt, entity.kind, entity.param("id"))
+                # Stationary and head-on crossings have already happened in
+                # the slide. A predicted arrival must be confirmed by NPC
+                # resolution: the avatar can block a non-lethal NPC's move.
+                immediate = h_next == h_pos or h_next == prev
+                state.pusher_contacts.append((h_pos, h_next, crash_variable, immediate))
+                if immediate:
+                    state.variables[crash_variable] = int(state.variables.get(crash_variable, 0)) + 1
+                    crash_event = ev.avatar_caught(nxt, entity.kind, entity.param("id"))
                 break
 
         if current == pos:
