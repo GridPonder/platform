@@ -174,7 +174,7 @@ class _ControlsWidgetState extends State<ControlsWidget> {
         else
           _CtrlBtn(
             icon: Icons.undo,
-            label: 'Undo',
+            label: 'Undo (Z)',
             onTap: widget.canUndo ? widget.onUndo : null,
             onLongPress: widget.onReset,
           ),
